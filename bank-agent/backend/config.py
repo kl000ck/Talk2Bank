@@ -1,0 +1,44 @@
+"""Единая конфигурация приложения. Значения берутся из .env / переменных окружения."""
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # --- Внешняя модель ---
+    external_api_key: str = ""
+    external_base_url: str | None = None
+    external_model: str = "gpt-4o"
+    external_timeout_s: float = 30.0
+    external_max_retries: int = 1
+
+    # --- Локальная модель (OpenAI-совместимый endpoint) ---
+    enable_local_fallback: bool = True
+    local_base_url: str = "http://localhost:11434/v1"
+    local_api_key: str = "ollama"
+    local_model: str = "qwen2.5:7b-instruct"
+    local_timeout_s: float = 60.0
+
+    # --- Агент / политики ---
+    agent_max_steps: int = 8
+    history_max_messages: int = 30
+    max_payment_amount: float = 1_000_000.0
+    pending_ttl_s: int = 600
+
+    # --- Логирование ---
+    log_level: str = "INFO"
+    log_file: str = "logs/agent.jsonl"
+    log_buffer_size: int = 1000
+
+    # --- Mock-банк ---
+    mock_bank_outage: bool = False
+
+    # --- Frontend ---
+    backend_url: str = "http://localhost:8000"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
