@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0b0b0c" />
+  <title>Talk2Bank — финансовый ассистент</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark"><span></span><span></span><span></span></div>
+        <div><strong>talk2bank</strong><small>business banking</small></div>
+      </div>
+      <div class="workspace-switcher">
+        <div class="workspace-avatar">П</div>
+        <div><b>ИП Петров</b><span>Основной аккаунт</span></div>
+        <button class="icon-btn subtle" aria-label="Сменить аккаунт">⌄</button>
+      </div>
+      <nav class="nav">
+        <p class="nav-label">Рабочее пространство</p>
+        <a class="nav-item active" href="#dashboard" data-section="dashboard"><i>⌂</i><span>Обзор</span><em>01</em></a>
+        <a class="nav-item" href="#transactions" data-section="transactions"><i>↗</i><span>Операции</span></a>
+        <a class="nav-item" href="#assistant" data-section="assistant"><i>✦</i><span>Ассистент</span><b class="nav-dot"></b></a>
+        <p class="nav-label second">Инструменты</p>
+        <a class="nav-item" href="#analytics" data-section="analytics"><i>◒</i><span>Аналитика</span></a>
+        <a class="nav-item" href="#security" data-section="security"><i>◈</i><span>Безопасность</span></a>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="security-mini"><span class="pulse"></span><div><b>Все системы работают</b><span>Проверено только что</span></div></div>
+        <a class="nav-item" href="#settings"><i>⚙</i><span>Настройки</span></a>
+        <div class="profile"><div class="profile-avatar">СП</div><div><b>Сергей Петров</b><span>Владелец</span></div><button class="icon-btn subtle">•••</button></div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <button class="mobile-menu icon-btn" id="mobileMenu" aria-label="Открыть меню">☰</button>
+        <div class="breadcrumbs"><span>Пространство</span><b>/</b><strong>Обзор</strong></div>
+        <div class="top-actions">
+          <button class="search-trigger" id="searchTrigger"><span>⌕</span><span>Поиск по Talk2Bank</span><kbd>⌘ K</kbd></button>
+          <button class="icon-btn notification-btn" id="notificationBtn" aria-label="Уведомления">♧<i></i></button>
+          <button class="theme-toggle" id="themeToggle" aria-label="Переключить тему"><span class="sun">☼</span><span class="moon">◐</span></button>
+          <div class="top-avatar">СП</div>
+        </div>
+      </header>
+
+      <div class="page" id="dashboard">
+        <section class="welcome-row reveal">
+          <div><p class="eyebrow">ВОСКРЕСЕНЬЕ, 29 НОЯБРЯ 2026</p><h1>Добрый вечер, Сергей <span>✦</span></h1><p class="muted">Всё под контролем. Вот что происходит с вашими финансами.</p></div>
+          <button class="primary-btn" id="newPaymentBtn"><span>＋</span> Новый платёж</button>
+        </section>
+
+        <section class="metric-grid reveal delay-1">
+          <article class="metric-card balance-card"><div class="metric-head"><span>Доступный баланс</span><button class="icon-btn card-menu">•••</button></div><div class="balance-value" id="balanceValue">— <small>₽</small></div><div class="metric-foot"><span class="trend positive">↑ 8.4%</span><span>за последние 30 дней</span></div><div class="balance-spark"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div></article>
+          <article class="metric-card"><div class="metric-head"><span>Поступления</span><span class="metric-icon income">↗</span></div><div class="metric-value" id="incomeValue">—</div><div class="metric-foot"><span class="trend positive">↑ 12.6%</span><span>vs. прошлый месяц</span></div><div class="mini-bars income-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></article>
+          <article class="metric-card"><div class="metric-head"><span>Расходы</span><span class="metric-icon expense">↘</span></div><div class="metric-value" id="expenseValue">—</div><div class="metric-foot"><span class="trend neutral">→ 2.1%</span><span>vs. прошлый месяц</span></div><div class="mini-bars expense-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></article>
+          <article class="metric-card limit-card"><div class="metric-head"><span>Лимит платежей</span><span class="metric-icon lock">◈</span></div><div class="metric-value">72<span class="value-unit">%</span></div><div class="progress"><span style="width:72%"></span></div><div class="metric-foot"><span>720 000 ₽ использовано</span><span>из 1 000 000 ₽</span></div></article>
+        </section>
+
+        <section class="dashboard-grid reveal delay-2">
+          <article class="panel cashflow-panel" id="analytics"><div class="panel-heading"><div><p class="eyebrow">ДИНАМИКА</p><h2>Движение средств</h2></div><div class="panel-tools"><div class="legend"><span><i class="legend-dot black"></i>Поступления</span><span><i class="legend-dot gray"></i>Расходы</span></div><button class="select-btn">Последние 30 дней⌄</button></div></div><div class="chart-wrap"><div class="y-axis"><span>400k</span><span>300k</span><span>200k</span><span>100k</span><span>0</span></div><div class="chart"><div class="grid-lines"><i></i><i></i><i></i><i></i><i></i></div><div class="bars" id="cashflowBars"></div><div class="x-axis"><span>01 ноя</span><span>05</span><span>10</span><span>15</span><span>20</span><span>25</span><span>29</span></div></div></div></article>
+          <article class="panel category-panel"><div class="panel-heading"><div><p class="eyebrow">РАСХОДЫ</p><h2>По категориям</h2></div><button class="icon-btn card-menu">•••</button></div><div class="donut-row"><div class="donut"><div class="donut-center"><b>142.5k</b><span>всего</span></div></div><div class="category-list"><div><i class="cat supplier"></i><span>Поставщики</span><b>62%</b></div><div><i class="cat rent"></i><span>Аренда</span><b>24%</b></div><div><i class="cat taxes"></i><span>Налоги</span><b>14%</b></div></div></div><button class="text-btn" data-scroll="transactions">Смотреть детали <span>→</span></button></article>
+        </section>
+
+        <section class="lower-grid reveal delay-3">
+          <article class="panel transactions-panel" id="transactions"><div class="panel-heading"><div><p class="eyebrow">ПОСЛЕДНИЕ</p><h2>Операции</h2></div><div class="heading-actions"><button class="filter-btn active" data-filter="all">Все</button><button class="filter-btn" data-filter="in">Поступления</button><button class="filter-btn" data-filter="out">Расходы</button><button class="icon-btn card-menu">•••</button></div></div><div class="transaction-table"><div class="table-head"><span>Операция</span><span>Дата</span><span>Сумма</span><span>Статус</span></div><div id="transactionRows"><div class="skeleton-row"></div><div class="skeleton-row"></div><div class="skeleton-row"></div></div></div><button class="load-more" id="loadMore">Показать все операции <span>→</span></button></article>
+          <article class="panel assistant-panel" id="assistant"><div class="assistant-top"><div class="assistant-orb"><span>✦</span><i></i></div><div><p class="eyebrow">AI-АССИСТЕНТ</p><h2>Всегда рядом</h2><span class="online"><i></i> готов помочь</span></div><button class="icon-btn card-menu">•••</button></div><div class="assistant-copy"><p>Спросите о балансе, операциях или подготовьте платёж — я разберусь.</p></div><div class="suggestions"><button data-prompt="Покажи баланс">Баланс</button><button data-prompt="Покажи последние операции">Операции</button><button data-prompt="Сколько ушло на аренду?">Аналитика</button></div><button class="assistant-cta" id="openAssistant">Открыть ассистента <span>↗</span></button></article>
+        </section>
+
+        <section class="activity-strip reveal delay-4"><div class="activity-title"><span class="activity-icon">◌</span><div><b>Центр активности</b><span>Последние действия в аккаунте</span></div></div><div class="activity-items" id="activityItems"><div><i class="activity-dot green"></i><span>Система готова к работе</span><time>только что</time></div><div><i class="activity-dot"></i><span>Данные синхронизированы</span><time>2 мин назад</time></div><div><i class="activity-dot"></i><span>Безопасное соединение</span><time>сегодня</time></div></div><button class="text-btn">Журнал событий <span>→</span></button></section>
+      </div>
+    </main>
+  </div>
+
+  <div class="chat-drawer" id="chatDrawer"><div class="drawer-backdrop" id="drawerBackdrop"></div><section class="drawer"><div class="drawer-header"><div class="assistant-orb small"><span>✦</span></div><div><b>Talk2Bank AI</b><span><i class="online-dot"></i> онлайн · локальная модель</span></div><button class="icon-btn" id="closeAssistant">×</button></div><div class="chat-messages" id="chatMessages"><div class="chat-message assistant"><div class="message-avatar">✦</div><div><span class="message-time">Только что</span><p>Привет! Я ваш финансовый ассистент. Чем могу помочь?</p></div></div></div><div class="chat-suggestions"><button data-prompt="Покажи баланс">Баланс</button><button data-prompt="Покажи операции за месяц">Операции за месяц</button><button data-prompt="Подготовь платёж">Новый платёж</button></div><form class="chat-form" id="chatForm"><input id="chatInput" autocomplete="off" placeholder="Напишите запрос..." maxlength="2000"/><button aria-label="Отправить">↑</button><span>⌘ ↵</span></form></section></div>
+
+  <div class="confirm-modal" id="confirmModal"><div class="modal-backdrop"></div><section class="confirm-card"><button class="modal-close" id="cancelModal">×</button><div class="confirm-icon">↗</div><p class="eyebrow">ПОДТВЕРЖДЕНИЕ</p><h2>Провести платёж?</h2><p class="muted">Проверьте реквизиты перед отправкой. После подтверждения операция будет проведена mock-банком.</p><div class="payment-details" id="paymentDetails"></div><div class="modal-actions"><button class="secondary-btn" id="rejectPayment">Отменить</button><button class="primary-btn" id="approvePayment">Подтвердить платёж <span>→</span></button></div></section></div>
+  <div class="toast-container" id="toastContainer"></div>
+  <div class="command-palette" id="commandPalette"><div class="palette-backdrop"></div><div class="palette-card"><div class="palette-search"><span>⌕</span><input id="paletteInput" placeholder="Что вы хотите сделать?" /></div><div class="palette-items"><button data-command="assistant"><span>✦</span>Открыть ассистента<kbd>↵</kbd></button><button data-command="payment"><span>＋</span>Создать новый платёж<kbd>⌘ P</kbd></button><button data-command="theme"><span>◐</span>Сменить тему<kbd>⌘ J</kbd></button></div></div></div>
+  <script src="/app.js"></script>
+</body>
+</html>
