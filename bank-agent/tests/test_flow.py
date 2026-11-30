@@ -36,7 +36,7 @@ def test_payment_requires_confirmation_then_executes():
     a = make([Msg(calls=[tc("1", "find_counterparty", {"query": "ТехноСнаб"})]),
               Msg(calls=[tc("2", "prepare_payment", {"counterparty_id": "cp_004", "amount": 50000, "purpose": "Оплата счёта"})])])
     before = a.repo.get_account().balance
-    r = a.handle_chat(ChatRequest(session_id="t", message="оплати ТехноСнаб 50000"))
+    r = a.handle_chat(ChatRequest(session_id="t", message="Подготовь платёж для ТехноСнаб на 50000"))
     assert r.status == "needs_confirmation" and r.pending_action
     assert a.repo.get_account().balance == before  # деньги НЕ списаны
     c = a.confirm(r.pending_action.action_id, True)
@@ -48,7 +48,7 @@ def test_payment_requires_confirmation_then_executes():
 def test_ambiguity_and_insufficient_funds():
     a = make([Msg(calls=[tc("1", "find_counterparty", {"query": "Ромашка"})]),
               Msg(calls=[tc("2", "ask_clarification", {"question": "Какую Ромашку?", "options": ["cp_001", "cp_002"]})])])
-    assert a.handle_chat(ChatRequest(session_id="t2", message="оплати Ромашке")).status == "needs_clarification"
+    assert a.handle_chat(ChatRequest(session_id="t2", message="Подготовь платёж Ромашке на 10000")).status == "needs_clarification"
     a = make([Msg(calls=[tc("1", "prepare_payment", {"counterparty_id": "cp_001", "amount": 900000, "purpose": "Тест платежа"})]),
               Msg(content="Не хватает средств.")])
     assert a.handle_chat(ChatRequest(session_id="t3", message="x")).status == "answer"

@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from backend.bank.models import (Account, BankError, Counterparty,
                                  PaymentDraft, PaymentResult, Transaction)
+from backend.bank.matching import norm, rank
 from backend.bank.repository import BankRepository
 
 D = Decimal
@@ -66,23 +67,24 @@ class MockBankRepository(BankRepository):
                             min_amount=None, max_amount=None, text_query=None) -> list[Transaction]:
         self._check_available()
         res = []
-        q = _norm(counterparty_query) if counterparty_query else None
+        cp_ids = ({c.counterparty_id for _, c in rank(counterparty_query, self._counterparties)}
+                  if counterparty_query else None)
         for t in self._transactions:
             if date_from and t.date < date_from: continue
             if date_to and t.date > date_to: continue
-            if q and q not in _norm(t.counterparty_name): continue
+            if cp_ids is not None and t.counterparty_id not in cp_ids: continue
             if direction == "in" and t.amount <= 0: continue
             if direction == "out" and t.amount >= 0: continue
             if min_amount is not None and abs(t.amount) < min_amount: continue
             if max_amount is not None and abs(t.amount) > max_amount: continue
-            if text_query and text_query.lower() not in t.purpose.lower(): continue
+            if text_query and norm(text_query) not in norm(t.purpose): continue
             res.append(t)
         return sorted(res, key=lambda t: t.date, reverse=True)
 
     def find_counterparties(self, query: str) -> list[Counterparty]:
         self._check_available()
-        q = _norm(query)
-        return [c for c in self._counterparties if q and (q in _norm(c.name) or query in c.inn)]
+        """Нечёткий поиск (падежи, опечатки, ООО/ИП); результат отсортирован по точности."""
+        return [c for _, c in rank(query, self._counterparties)]
 
     def get_counterparty(self, counterparty_id: str) -> Counterparty | None:
         self._check_available()

@@ -22,3 +22,9 @@ class PendingStore:
         if a and a.status == "pending" and datetime.now(timezone.utc) - a.created_at > self.ttl:
             a.status = "expired"
         return a
+
+    def cancel_others(self, session_id: str, keep_id: str) -> None:
+        """Одновременно живёт один неподтверждённый платёж на сессию."""
+        for a in self._items.values():
+            if a.session_id == session_id and a.action_id != keep_id and a.status == "pending":
+                a.status = "cancelled"

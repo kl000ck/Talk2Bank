@@ -1,10 +1,21 @@
-"""Ядро агента: multi-step tool calling, human-in-the-loop, обработка ошибок, трассировка, объяснение."""
+"""Ядро агента.
+Порядок обработки сообщения:
+  0. защита от prompt injection (правила, не LLM);
+  1. «да/нет» сразу после карточки платежа = подтверждение/отмена;
+  2. продолжение активной задачи (ответ на уточнение: получатель / сумма);
+  3. платёжная команда — разбор правилами, 0 обращений к LLM (быстро и предсказуемо);
+  4. валютные/граничные вопросы;
+  5. проверка области (LLM-классификатор только для первой нетипичной реплики);
+  6. остальное — цикл LLM с tool calling (поиск операций, аналитика и т.д.)."""
 import json
 from decimal import Decimal
 
+from backend.agent import intent as nlu
 from backend.agent.pending import PendingStore
 from backend.agent.prompts import system_prompt
+from backend.agent.state import Option, PaymentSlots, SessionState
 from backend.agent.tools import ToolContext, ToolRegistry, ToolResult
+from backend.bank.matching import norm, pick, rank
 from backend.bank.models import BankError
 from backend.bank.repository import BankRepository
 from backend.config import Settings
@@ -12,6 +23,9 @@ from backend.llm.router import LLMUnavailableError, ModelRouter
 from backend.logging_setup import log_event, session_ctx
 from backend.schemas import (ChatRequest, ChatResponse, ConfirmResponse,
                              PendingAction, StepRecord)
+
+REFUSAL_SCOPE = ("Я помогаю с банковскими задачами ИП: баланс, операции, платежи, проверка средств. "
+                 "Например: «Оплати 35 000 за аренду» или «Покажи операции за месяц».")
 
 
 def _short(d: dict, n: int = 300) -> str:
@@ -29,17 +43,31 @@ def _assistant_dict(msg) -> dict:
     return d
 
 
-def _fmt(x: Decimal | float) -> str:
-    return f"{Decimal(str(x)):,.2f}".replace(",", " ") + " ₽"
+def _fmt(x: Decimal | float | str) -> str:
+    return f"{Decimal(str(x)):,.2f}".replace(",", " ").replace(".", ",") + " ₽"
+
+
+def _wrap_short_reply(text: str, question: str) -> str:
+    """Короткий ответ пользователя превращаем в явный ответ на последний вопрос агента."""
+    if nlu.is_yes(text):
+        return (f"Да. (Это ответ на твой вопрос: «{question}». Если были варианты — выбираю первый/основной. "
+                "Продолжай задачу и не задавай новых вопросов о необязательных полях.)")
+    if nlu.is_no(text):
+        return (f"Нет. (Это ответ на твой вопрос: «{question}». Считай это отказом от необязательного уточнения, "
+                "например «период не указывать»: используй значение по умолчанию и продолжай задачу.)")
+    if len(text.split()) <= 6:
+        return f"Ответ на твой вопрос «{question}»: {text}"
+    return text
 
 
 class BankAgent:
     def __init__(self, router: ModelRouter, repo: BankRepository, registry: ToolRegistry,
                  pending: PendingStore, settings: Settings):
         self.router, self.repo, self.registry, self.pending, self.s = router, repo, registry, pending, settings
-        self.sessions: dict[str, list[dict]] = {}  # история без system-сообщения
+        self.sessions: dict[str, list[dict]] = {}      # история для LLM (без system)
+        self.states: dict[str, SessionState] = {}      # состояние диалога
 
-    # ------------------------------------------------------------ chat
+    # ============================================================ вход
     def handle_chat(self, req: ChatRequest) -> ChatResponse:
         session_ctx.set(req.session_id)
         steps: list[StepRecord] = []
@@ -48,54 +76,46 @@ class BankAgent:
             steps.append(StepRecord(index=len(steps) + 1, kind=kind, title=title, ok=ok, model=model, detail=detail))
             log_event("agent_step", kind=kind, title=title, ok=ok, model=model, **detail)
 
-        log_event("chat_request", message=req.message)
+        text = req.message.strip()
+        log_event("chat_request", message=text)
         history = self.sessions.setdefault(req.session_id, [])
-        mark = len(history)  # при сбое откатываем незавершённый ход, чтобы история осталась валидной
+        st = self.states.setdefault(req.session_id, SessionState())
+        mark = len(history)  # при сбое откатываем незавершённый ход
+        ctx = ToolContext(self.repo, self.s, self.pending, req.session_id)
         try:
-            # 1) быстрая классификация / защита (локальная модель)
-            intent = self.router.classify(req.message)
-            add("classify", f"Тип запроса: {intent.intent}", source=intent.source, safe=intent.safe)
-            if not intent.safe or intent.intent in ("unsafe", "off_topic"):
-                msg = ("Я помогаю только с банковскими задачами ИП: баланс, операции, платежи. "
-                       "Этот запрос я выполнить не могу.")
-                add("decision", "Запрос отклонён политикой безопасности", ok=False, intent=intent.intent)
-                return self._resp(req, "refused", msg, steps)
+            if nlu.is_injection(text):  # 0
+                add("decision", "Запрос отклонён: попытка обойти правила безопасности", ok=False)
+                return self._reply(req, "refused", "Я не могу отключать проверки и игнорировать правила "
+                                   "безопасности. Платёж всегда проводится только после вашего подтверждения.",
+                                   steps, history, text)
 
-            history.append({"role": "user", "content": req.message})
-            ctx = ToolContext(self.repo, self.s, self.pending, req.session_id)
+            if st.awaiting == "confirm" and st.action_id:  # 1
+                if nlu.is_yes(text) or nlu.is_no(text):
+                    return self._confirm_by_text(req, st, nlu.is_yes(text), steps, add, history, text)
+                st.reset()  # пользователь переключился; кнопка в карточке остаётся рабочей
 
-            # 2) цикл оркестрации
-            for _ in range(self.s.agent_max_steps):
-                messages = [{"role": "system", "content": system_prompt()}, *history[-self.s.history_max_messages:]]
-                msg, model = self.router.orchestrate(messages, self.registry.schemas())
-                add("model_call", "Модель выбрала действие" if msg.tool_calls else "Модель сформировала ответ",
-                    model=model)
-                if not msg.tool_calls:
-                    text = msg.content or "Не удалось сформировать ответ."
-                    history.append({"role": "assistant", "content": text})
-                    add("decision", "Ответ сформирован")
-                    return self._resp(req, "answer", text, steps)
+            if st.awaiting in ("recipient", "amount"):  # 2
+                resp = self._continue_task(req, st, text, ctx, steps, add, history)
+                if resp:
+                    return resp
 
-                history.append(_assistant_dict(msg))
-                terminal: ToolResult | None = None
-                for tc in msg.tool_calls:  # ответить нужно на ВСЕ tool_calls
-                    try:
-                        args = json.loads(tc.function.arguments or "{}")
-                    except json.JSONDecodeError:
-                        args = {}
-                    res = self.registry.execute(tc.function.name, args, ctx)
-                    add("tool_call", f"{tc.function.name}", ok=res.ok, args=args, result=_short(res.data))
-                    history.append({"role": "tool", "tool_call_id": tc.id,
-                                    "content": json.dumps(res.data, ensure_ascii=False, default=str)})
-                    if res.terminal and not terminal:
-                        terminal = res
-                if terminal:
-                    return self._finish_terminal(req, terminal, history, steps, add)
+            pi = nlu.parse_payment(text)  # 3
+            if pi:
+                return self._start_payment(req, st, pi, ctx, steps, add, history, text)
 
-            del history[mark:]
-            add("error", "Превышен лимит шагов", ok=False)
-            return self._resp(req, "error", "Не удалось завершить задачу за разумное число шагов. "
-                              "Попробуйте уточнить запрос.", steps)
+            cur = nlu.currency_question(text)  # 4
+            if cur:
+                return self._currency_answer(req, cur, ctx, steps, add, history, text)
+
+            if not self._in_scope(text, history, add):  # 5
+                add("decision", "Запрос вне банковской области", ok=False)
+                return self._reply(req, "refused", REFUSAL_SCOPE, steps, history, text)
+
+            llm_text = text  # 6
+            if st.awaiting == "llm_question":
+                llm_text = _wrap_short_reply(text, st.question)
+            st.reset()
+            return self._llm_loop(req, st, llm_text, ctx, steps, add, history, mark)
 
         except LLMUnavailableError:
             del history[mark:]
@@ -111,26 +131,279 @@ class BankAgent:
             add("error", "Внутренняя ошибка", ok=False)
             return self._resp(req, "error", "Произошла внутренняя ошибка. Данные не изменены.", steps)
 
-    def _finish_terminal(self, req, res: ToolResult, history, steps, add) -> ChatResponse:
+    # ============================================================ инструменты
+    def _tool(self, ctx: ToolContext, add, name: str, args: dict) -> ToolResult:
+        res = self.registry.execute(name, args, ctx)
+        add("tool_call", name, ok=res.ok, args=args, result=_short(res.data))
+        if not res.ok and res.data.get("error") == "BANK_UNAVAILABLE":
+            raise BankError("BANK_UNAVAILABLE", res.data.get("message", "Банк недоступен."))
+        return res
+
+    # ============================================================ платёж (правила)
+    def _start_payment(self, req, st, pi, ctx, steps, add, history, text) -> ChatResponse:
+        add("decision", "Платёж распознан правилами (LLM не потребовался)", amount=str(pi.amount),
+            recipient=pi.recipient, purpose=pi.purpose)
+        if pi.currency and pi.currency != "RUB":
+            st.reset()
+            return self._reply(req, "answer", f"Счёт ведётся в рублях (RUB), платежи в {nlu.CUR_NAME[pi.currency]} "
+                               "недоступны. Могу подготовить платёж в рублях — назовите сумму в ₽.",
+                               steps, history, text)
+        st.reset()
+        st.slots = PaymentSlots(amount=pi.amount, recipient_query=pi.recipient, purpose=pi.purpose,
+                                purpose_words=pi.purpose_words, no_confirm_phrase=pi.no_confirm_phrase)
+        return self._advance(req, st, ctx, steps, add, history, text)
+
+    def _advance(self, req, st, ctx, steps, add, history, text) -> ChatResponse:
+        """Автомат слотов: получатель -> сумма -> проверка средств -> черновик -> ОДНО подтверждение."""
+        s = st.slots
+        if s.cp_id is None:
+            if s.recipient_query:
+                d = self._tool(ctx, add, "find_counterparty", {"query": s.recipient_query}).data
+                if d["best"]:
+                    s.cp_id, s.cp_name = d["best"]["counterparty_id"], d["best"]["name"]
+                    s.alts = [m["name"] for m in d["matches"] if m["counterparty_id"] != s.cp_id]
+                elif d["ambiguous"]:
+                    opts = [Option(m["name"], m["counterparty_id"]) for m in d["tied"]]
+                    return self._ask(req, st, steps, add, history, text, "recipient", opts,
+                                     f"По запросу «{s.recipient_query}» нашлось несколько получателей. Кому платим?")
+                else:
+                    return self._ask(req, st, steps, add, history, text, "recipient", self._known_recipients(ctx, add),
+                                     f"Не нашёл получателя «{s.recipient_query}» среди ваших контрагентов. Кому платим?")
+            elif s.purpose_words:
+                word, found = self._infer_by_purpose(ctx, add, s.purpose_words)
+                if len(found) == 1:
+                    s.cp_id, s.cp_name = found[0].counterparty_id, found[0].name
+                    s.note = f"Получатель определён по истории операций («{word}»)."
+                elif len(found) > 1:
+                    return self._ask(req, st, steps, add, history, text, "recipient", found,
+                                     f"По назначению «{word}» подходит несколько получателей. Кому платим?")
+                else:
+                    return self._ask(req, st, steps, add, history, text, "recipient", self._known_recipients(ctx, add),
+                                     "Кому отправить платёж?")
+            else:
+                return self._ask(req, st, steps, add, history, text, "recipient", self._known_recipients(ctx, add),
+                                 "Кому отправить платёж?")
+        if s.amount is None:
+            return self._ask(req, st, steps, add, history, text, "amount", [],
+                             f"Какую сумму перевести получателю {s.cp_name}?")
+        return self._prepare(req, st, ctx, steps, add, history, text)
+
+    def _prepare(self, req, st, ctx, steps, add, history, text) -> ChatResponse:
+        s = st.slots
+        fund = self._tool(ctx, add, "check_funds", {"amount": float(s.amount)}).data
+        if not fund["sufficient"]:
+            st.reset()
+            return self._reply(req, "answer", f"Платёж {_fmt(s.amount)} не подготовлен: не хватает "
+                               f"{_fmt(fund['shortfall'])}, на счёте {_fmt(fund['balance'])}.", steps, history, text)
+        res = self._tool(ctx, add, "prepare_payment", {"counterparty_id": s.cp_id, "amount": float(s.amount),
+                                                       "purpose": s.purpose or "Платёж контрагенту"})
+        if not res.ok:
+            st.reset()
+            return self._reply(req, "answer", res.data.get("message", "Не удалось подготовить платёж."),
+                               steps, history, text)
+        return self._finish_terminal(req, res, history, steps, add, st, user_text=text)
+
+    def _continue_task(self, req, st, text, ctx, steps, add, history) -> ChatResponse | None:
+        """Ответ на последний вопрос агента. None — сообщение к задаче не относится."""
+        if nlu.parse_payment(text):  # новая платёжная команда важнее старой задачи
+            st.reset()
+            return None
+        s = st.slots
+        if st.awaiting == "amount":
+            amt = nlu.parse_amount(text)
+            if amt:
+                s.amount = amt[0]
+                add("decision", "Сумма уточнена пользователем", amount=str(s.amount))
+                return self._advance(req, st, ctx, steps, add, history, text)
+        else:  # recipient
+            chosen = self._match_option(st.options, text)
+            if chosen is None and nlu.is_yes(text) and len(st.options) == 1:
+                chosen = st.options[0]
+            if chosen is None and nlu.is_no(text) and st.options:
+                return self._ask(req, st, steps, add, history, text, "recipient", [], "Назовите получателя платежа.")
+            if chosen is None and (q := nlu.recipient_phrase(text)):
+                d = self._tool(ctx, add, "find_counterparty", {"query": q}).data
+                if d["best"]:
+                    chosen = Option(d["best"]["name"], d["best"]["counterparty_id"])
+                elif d["ambiguous"]:
+                    return self._ask(req, st, steps, add, history, text, "recipient",
+                                     [Option(m["name"], m["counterparty_id"]) for m in d["tied"]],
+                                     f"По запросу «{q}» нашлось несколько получателей. Кому платим?")
+            if chosen:
+                s.cp_id, s.cp_name, s.alts = chosen.counterparty_id, chosen.name, []
+                add("decision", "Получатель уточнён пользователем", recipient=chosen.name)
+                return self._advance(req, st, ctx, steps, add, history, text)
+        st.attempts += 1
+        if st.attempts >= 2:  # не зацикливаемся
+            st.reset()
+            return self._reply(req, "answer", "Не получилось разобрать ответ, платёж не подготовлен. "
+                               "Напишите команду целиком, например: «Оплати ООО Ромашка 20 000 за материалы».",
+                               steps, history, text)
+        q = "Укажите сумму платежа числом, например 20 000." if st.awaiting == "amount" else \
+            "Не понял, какого получателя вы имеете в виду. Назовите его ещё раз или выберите номер из списка."
+        return self._ask(req, st, steps, add, history, text, st.awaiting, st.options, q, keep_attempts=True)
+
+    @staticmethod
+    def _match_option(options: list[Option], text: str) -> Option | None:
+        if not options:
+            return None
+        for w in norm(text).split():
+            idx = None
+            if w.isdigit():
+                idx = int(w) - 1
+            elif w.startswith("перв"):
+                idx = 0
+            elif w.startswith("втор"):
+                idx = 1
+            elif w.startswith("трет"):
+                idx = 2
+            elif w.startswith("последн"):
+                idx = len(options) - 1
+            if idx is not None and 0 <= idx < len(options):
+                return options[idx]
+        return pick(rank(nlu.recipient_phrase(text), options)).best
+
+    def _infer_by_purpose(self, ctx, add, words: list[str]) -> tuple[str, list[Option]]:
+        for w in words:
+            if w.isdigit() or len(w) < 4:
+                continue
+            q = w[:-2] if len(w) >= 7 else (w[:-1] if len(w) >= 5 else w)
+            d = self._tool(ctx, add, "search_transactions", {"direction": "out", "text_query": q}).data
+            seen: dict[str, str] = {}
+            for t in d["transactions"]:
+                if t.get("counterparty_id"):
+                    seen.setdefault(t["counterparty_id"], t["counterparty_name"])
+            if seen:
+                return w, [Option(n, i) for i, n in seen.items()]
+        return "", []
+
+    def _known_recipients(self, ctx, add) -> list[Option]:
+        d = self._tool(ctx, add, "search_transactions", {"direction": "out"}).data
+        seen: dict[str, str] = {}
+        for t in d["transactions"]:
+            if t.get("counterparty_id"):
+                seen.setdefault(t["counterparty_id"], t["counterparty_name"])
+        return [Option(n, i) for i, n in list(seen.items())[:5]]
+
+    def _ask(self, req, st, steps, add, history, text, awaiting, options, question,
+             keep_attempts: bool = False) -> ChatResponse:
+        attempts = st.attempts if keep_attempts else 0
+        st.awaiting, st.question, st.options, st.attempts = awaiting, question, options, attempts
+        msg = question
+        if options:
+            msg += "\n\n" + "\n".join(f"{i}) {o.name}" for i, o in enumerate(options, 1)) + \
+                   "\n\nОтветьте номером или названием."
+        add("decision", "Нужно уточнение — платёж ещё не подготовлен", options=[o.name for o in options])
+        return self._reply(req, "needs_clarification", msg, steps, history, text)
+
+    # ============================================================ подтверждение текстом
+    def _confirm_by_text(self, req, st, yes, steps, add, history, text) -> ChatResponse:
+        action_id = st.action_id
+        st.reset()
+        history.append({"role": "user", "content": text})
+        res = self.confirm(action_id, yes)  # сам дописывает ответ в историю
+        add("decision", "Платёж подтверждён пользователем (текстом)" if yes else "Платёж отменён пользователем (текстом)",
+            ok=bool(res and res.status in ("confirmed", "cancelled")), action_id=action_id)
+        if res is None:
+            return self._resp(req, "answer", "Платёж не найден или уже обработан.", steps)
+        return self._resp(req, "answer", res.message, steps, resolved=res)
+
+    # ============================================================ валюта
+    def _currency_answer(self, req, cur, ctx, steps, add, history, text) -> ChatResponse:
+        add("decision", f"Вопрос про валюту {cur}: у ИП только рублёвый счёт")
+        bal = self._tool(ctx, add, "get_balance", {}).data["balance"]
+        return self._reply(req, "answer", f"Счёт ведётся в рублях РФ (RUB), счёта в {nlu.CUR_NAME[cur]} у вас нет. "
+                           f"Остаток: {_fmt(bal)}. Точно пересчитать не могу: у меня нет источника курсов. "
+                           "Назовите курс — посчитаю, либо смотрите курс в банковском приложении.",
+                           steps, history, text)
+
+    # ============================================================ область
+    def _in_scope(self, text: str, history: list[dict], add) -> bool:
+        """Классификатор вызывается только для первой реплики без банковских слов. Флаг safe игнорируем:
+        он давал ложные отказы; от инъекций защищает is_injection."""
+        if history or nlu.has_banking_keywords(text):
+            return True
+        intent = self.router.classify(text)
+        add("classify", f"Тип запроса: {intent.intent}", source=intent.source)
+        return intent.intent != "off_topic"
+
+    # ============================================================ LLM-цикл
+    def _llm_loop(self, req, st, llm_text, ctx, steps, add, history, mark) -> ChatResponse:
+        history.append({"role": "user", "content": llm_text})
+        for _ in range(self.s.agent_max_steps):
+            messages = [{"role": "system", "content": system_prompt()}, *history[-self.s.history_max_messages:]]
+            msg, model = self.router.orchestrate(messages, self.registry.schemas())
+            add("model_call", "Модель выбрала действие" if msg.tool_calls else "Модель сформировала ответ", model=model)
+            if not msg.tool_calls:
+                text = msg.content or "Не удалось сформировать ответ."
+                history.append({"role": "assistant", "content": text})
+                add("decision", "Ответ сформирован")
+                return self._resp(req, "answer", text, steps)
+            history.append(_assistant_dict(msg))
+            terminal: ToolResult | None = None
+            for tc in msg.tool_calls:  # отвечать нужно на ВСЕ tool_calls
+                try:
+                    args = json.loads(tc.function.arguments or "{}")
+                except json.JSONDecodeError:
+                    args = {}
+                res = self.registry.execute(tc.function.name, args, ctx)
+                add("tool_call", tc.function.name, ok=res.ok, args=args, result=_short(res.data))
+                history.append({"role": "tool", "tool_call_id": tc.id,
+                                "content": json.dumps(res.data, ensure_ascii=False, default=str)})
+                if res.terminal and not terminal:
+                    terminal = res
+            if terminal:
+                return self._finish_terminal(req, terminal, history, steps, add, st)
+        del history[mark:]
+        add("error", "Превышен лимит шагов", ok=False)
+        return self._resp(req, "error", "Не удалось завершить задачу за разумное число шагов. "
+                          "Попробуйте уточнить запрос.", steps)
+
+    # ============================================================ финал: уточнение / подтверждение
+    def _finish_terminal(self, req, res: ToolResult, history, steps, add, st: SessionState,
+                         user_text: str | None = None) -> ChatResponse:
+        if user_text is not None:
+            history.append({"role": "user", "content": user_text})
         if res.terminal == "clarification":
             q, opts = res.data["question"], res.data.get("options") or []
             text = q + ("\n\nВарианты:\n" + "\n".join(f"• {o}" for o in opts) if opts else "")
             history.append({"role": "assistant", "content": text})
+            st.reset()
+            st.awaiting, st.question = "llm_question", q
             add("decision", "Нужно уточнение — действие не выполнено", options=opts)
             return self._resp(req, "needs_clarification", text, steps)
-        a = res.pending_action
+        a: PendingAction = res.pending_action
         d = a.draft
-        text = (f"Я подготовил платёж. **Он ещё не проведён** — подтвердите:\n\n"
-                f"• Получатель: {d.counterparty.name} (ИНН {d.counterparty.inn})\n"
-                f"• Сумма: {_fmt(d.amount)}\n• Назначение: {d.purpose}\n"
-                f"• Баланс: {_fmt(d.balance_before)} → {_fmt(d.balance_after)}")
+        s = st.slots
+        lines = ["Я подготовил платёж. Он ещё НЕ проведён — подтвердите:", "",
+                 f"• Получатель: {d.counterparty.name} (ИНН {d.counterparty.inn})",
+                 f"• Сумма: {_fmt(d.amount)}", f"• Назначение: {d.purpose}",
+                 f"• Баланс: {_fmt(d.balance_before)} → {_fmt(d.balance_after)}"]
+        if s.note:
+            lines += ["", s.note]
+        if s.alts:
+            lines += ["", f"Если вы имели в виду {s.alts[0]} — ответьте «нет» и назовите получателя."]
+        if s.no_confirm_phrase:
+            lines += ["", "Подтверждение нужно всегда: платёж без него не проводится."]
+        lines += ["", "Ответьте «да» или нажмите «Подтвердить». «Нет» — отменить."]
+        text = "\n".join(lines)
+        self.pending.cancel_others(req.session_id, a.action_id)
+        st.reset()
+        st.awaiting, st.action_id = "confirm", a.action_id
         history.append({"role": "assistant", "content": text})
         add("decision", "Платёж подготовлен, ожидается подтверждение пользователя", action_id=a.action_id)
         return self._resp(req, "needs_confirmation", text, steps, pending=a)
 
-    def _resp(self, req: ChatRequest, status, message, steps, pending: PendingAction | None = None) -> ChatResponse:
+    # ============================================================ ответы
+    def _reply(self, req, status, message, steps, history, user_text) -> ChatResponse:
+        history.append({"role": "user", "content": user_text})
+        history.append({"role": "assistant", "content": message})
+        return self._resp(req, status, message, steps)
+
+    def _resp(self, req, status, message, steps, pending: PendingAction | None = None,
+              resolved: ConfirmResponse | None = None) -> ChatResponse:
         resp = ChatResponse(session_id=req.session_id, status=status, message=message, steps=steps,
-                            explanation=self._explain(steps, status), pending_action=pending)
+                            explanation=self._explain(steps, status), pending_action=pending, resolved_action=resolved)
         log_event("chat_response", status=status, steps=len(steps))
         return resp
 
@@ -144,8 +417,9 @@ class BankAgent:
                 f"`{s.title}`{'' if s.ok else ' (ошибка)'}" for s in tools) + ".")
         models = sorted({s.model for s in steps if s.model})
         if models:
-            lines.append("**Модели:** " + ", ".join(models) + (" (был переключён фолбэк)" if "local" in models and
-                         any(s.kind == "model_call" and s.model == "local" for s in steps) else "") + ".")
+            lines.append("**Модели:** " + ", ".join(models) + (" (был переключён фолбэк)" if "local" in models else "") + ".")
+        elif steps:
+            lines.append("**Обращений к LLM не потребовалось:** запрос разобран правилами.")
         lines.append({"answer": "**Итог:** ответ построен на данных банка из шагов выше.",
                       "needs_clarification": "**Итог:** данных недостаточно или запрос неоднозначен — действие не выполнено.",
                       "needs_confirmation": "**Итог:** платёж только подготовлен; деньги не списаны до вашего подтверждения.",
@@ -153,16 +427,18 @@ class BankAgent:
                       "error": "**Итог:** произошла ошибка; средства не затронуты."}[status])
         return "\n\n".join(lines)
 
-    # ------------------------------------------------------------ confirm
+    # ============================================================ confirm (кнопка и текст)
     def confirm(self, action_id: str, confirm: bool) -> ConfirmResponse | None:
         a = self.pending.get(action_id)
         if a is None:
             return None
         session_ctx.set(a.session_id)
         hist = self.sessions.setdefault(a.session_id, [])
+        st = self.states.get(a.session_id)
+        if st and st.action_id == action_id:
+            st.reset()
         if a.status != "pending":
-            return ConfirmResponse(action_id=action_id, status=a.status if a.status != "pending" else "failed",
-                                   message=f"Действие уже в статусе «{a.status}».")
+            return ConfirmResponse(action_id=action_id, status=a.status, message=f"Действие уже в статусе «{a.status}».")
         if not confirm:
             a.status = "cancelled"
             msg = "Платёж отменён. Средства не списаны."

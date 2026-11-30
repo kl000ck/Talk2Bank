@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from backend.agent.pending import PendingStore
 from backend.bank.models import BankError
+from backend.bank.matching import pick, rank
 from backend.bank.repository import BankRepository
 from backend.config import Settings
 from backend.schemas import PendingAction
@@ -31,7 +32,7 @@ class SearchTransactionsArgs(BaseModel):
 
 
 class FindCounterpartyArgs(BaseModel):
-    query: str = Field(description="Название или ИНН контрагента")
+    query: str = Field(description="Название или ИНН контрагента в любой форме: «ромашке», «ООО Ромашка»")
 
 
 class CheckFundsArgs(BaseModel):
@@ -99,10 +100,15 @@ def search_transactions(a: SearchTransactionsArgs, c: ToolContext) -> ToolResult
 
 
 def find_counterparty(a: FindCounterpartyArgs, c: ToolContext) -> ToolResult:
+    """best — однозначный победитель (точное название бьёт частичное: «Ромашка» > «Ромашка-Опт»);
+    ambiguous=true — несколько равноценных, нужен ОДИН вопрос пользователю."""
     found = c.repo.find_counterparties(a.query)
-    return ToolResult({"count": len(found), "ambiguous": len(found) > 1,
-                       "matches": [x.model_dump(mode="json") for x in found],
-                       "hint": "Если ambiguous=true — вызови ask_clarification, не выбирай сам." if len(found) > 1 else ""})
+    p = pick(rank(a.query, found))
+    dump = lambda x: x.model_dump(mode="json")  # noqa: E731
+    return ToolResult({"count": len(found), "ambiguous": p.ambiguous,
+                       "best": dump(p.best) if p.best else None,
+                       "tied": [dump(x) for x in p.tied], "matches": [dump(x) for x in found],
+                       "hint": "ambiguous=true — вызови ask_clarification со списком tied." if p.ambiguous else ""})
 
 
 def check_funds(a: CheckFundsArgs, c: ToolContext) -> ToolResult:

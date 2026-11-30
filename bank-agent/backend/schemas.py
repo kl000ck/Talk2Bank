@@ -33,6 +33,13 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
 
 
+class ConfirmResponse(BaseModel):
+    action_id: str
+    status: Literal["confirmed", "cancelled", "expired", "failed"]
+    message: str
+    result: PaymentResult | None = None
+
+
 class ChatResponse(BaseModel):
     session_id: str
     status: ChatStatus
@@ -40,15 +47,9 @@ class ChatResponse(BaseModel):
     explanation: str = ""
     steps: list[StepRecord] = Field(default_factory=list)
     pending_action: PendingAction | None = None
+    resolved_action: ConfirmResponse | None = None  # платёж подтверждён/отменён текстом «да/нет»
 
 
 class ConfirmRequest(BaseModel):
     action_id: str
     confirm: bool
-
-
-class ConfirmResponse(BaseModel):
-    action_id: str
-    status: Literal["confirmed", "cancelled", "expired", "failed"]
-    message: str
-    result: PaymentResult | None = None
