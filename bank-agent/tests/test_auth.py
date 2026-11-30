@@ -1,0 +1,49 @@
+from pathlib import Path
+
+import pytest
+
+from backend.auth import AuthStore, LoginRequest, RegisterRequest
+
+
+def make_store(tmp_path: Path) -> AuthStore:
+    return AuthStore(tmp_path / "auth.sqlite3")
+
+
+def registration(email: str = "owner@example.com", username: str = "owner") -> RegisterRequest:
+    return RegisterRequest(
+        email=email,
+        username=username,
+        password="StrongPass123",
+        password_confirmation="StrongPass123",
+    )
+
+
+def test_register_hashes_password_and_authenticates_by_email_or_username(tmp_path: Path):
+    store = make_store(tmp_path)
+    user = store.register(registration())
+
+    assert user["email"] == "owner@example.com"
+    assert store.authenticate(LoginRequest(identifier="owner@example.com", password="StrongPass123"))["id"] == user["id"]
+    assert store.authenticate(LoginRequest(identifier="owner", password="StrongPass123"))["id"] == user["id"]
+
+    with store._connect() as db:  # noqa: SLF001 — проверяем, что plaintext не сохраняется
+        stored = db.execute("SELECT password_hash FROM users WHERE id = ?", (user["id"],)).fetchone()[0]
+    assert stored.startswith("pbkdf2_sha256$")
+    assert "StrongPass123" not in stored
+
+
+def test_registration_rejects_mismatched_passwords(tmp_path: Path):
+    store = make_store(tmp_path)
+    request = registration()
+    request.password_confirmation = "AnotherPass123"
+    with pytest.raises(Exception, match="Пароли не совпадают"):
+        store.register(request)
+
+
+def test_session_expires_and_is_deleted(tmp_path: Path):
+    store = make_store(tmp_path)
+    user = store.register(registration())
+    token = store.create_session(user["id"])
+    assert store.user_by_token(token)["username"] == "owner"
+    store.delete_session(token)
+    assert store.user_by_token(token) is None

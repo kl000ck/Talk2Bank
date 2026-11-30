@@ -1,16 +1,18 @@
 """FastAPI: /chat, /confirm-action, /health, /logs.  Запуск: uvicorn backend.main:app --reload"""
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 
 from backend.agent.core import BankAgent
 from backend.agent.pending import PendingStore
 from backend.agent.tools import build_registry
-from backend.bank.mock_repository import MockBankRepository
+from backend.auth import (AuthStore, DB_PATH, LoginRequest, RegisterRequest, SESSION_COOKIE,
+                          require_user, set_session_cookie)
+from backend.bank.user_repository import UserBankRepository
 from backend.config import get_settings
 from backend.llm.router import ModelRouter
 from backend.logging_setup import get_logs, log_event, setup_logging
@@ -21,9 +23,10 @@ from backend.schemas import ChatRequest, ChatResponse, ConfirmRequest, ConfirmRe
 async def lifespan(app: FastAPI):
     s = get_settings()
     setup_logging(s)
-    # Для реального банка замените MockBankRepository на свою реализацию BankRepository
-    app.state.agent = BankAgent(ModelRouter(s), MockBankRepository(outage=s.mock_bank_outage),
-                                build_registry(), PendingStore(s.pending_ttl_s), s)
+    app.state.auth = AuthStore()
+    app.state.settings = s
+    app.state.router = ModelRouter(s)
+    app.state.agents = {}
     log_event("startup", external_model=s.external_model, local_model=s.local_model)
     yield
 
@@ -31,24 +34,75 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Bank AI Agent (prototype)", lifespan=lifespan)
 
 
+def user_agent(user: dict) -> BankAgent:
+    """Возвращает отдельный агентский контекст и банк для каждого пользователя."""
+    user_id = int(user["id"])
+    agent = app.state.agents.get(user_id)
+    if agent is None:
+        owner = user["username"]
+        agent = BankAgent(
+            app.state.router,
+            UserBankRepository(user_id, owner, DB_PATH, outage=app.state.settings.mock_bank_outage),
+            build_registry(), PendingStore(app.state.settings.pending_ttl_s), app.state.settings,
+        )
+        app.state.agents[user_id] = agent
+    return agent
+
+
+@app.post("/auth/register")
+def register(req: RegisterRequest, response: Response) -> dict:
+    user = app.state.auth.register(req)
+    set_session_cookie(response, app.state.auth.create_session(user["id"]))
+    return {"user": user}
+
+
+@app.post("/auth/login")
+def login(req: LoginRequest, response: Response) -> dict:
+    user = app.state.auth.authenticate(req)
+    set_session_cookie(response, app.state.auth.create_session(user["id"]))
+    return {"user": user}
+
+
+@app.post("/auth/logout")
+def logout(request: Request, response: Response) -> dict:
+    app.state.auth.delete_session(request.cookies.get(SESSION_COOKIE))
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return {"ok": True}
+
+
+@app.get("/auth/me")
+def me(request: Request) -> dict:
+    return {"user": require_user(request)}
+
+
+@app.get("/chat/history")
+def chat_history(request: Request, session_id: str) -> dict:
+    user = require_user(request)
+    scoped_id = f"user:{user['id']}:{session_id}"
+    return {"messages": app.state.auth.display_chat_history(user["id"], scoped_id)}
+
+
 @app.get("/account")
-def account() -> dict:
+def account(request: Request) -> dict:
     """Данные счёта для dashboard-фронтенда."""
+    user = require_user(request)
     try:
-        return app.state.agent.repo.get_account().model_dump(mode="json")
+        return user_agent(user).repo.get_account().model_dump(mode="json")
     except Exception as e:
         raise HTTPException(503, str(e)) from e
 
 
 @app.get("/transactions")
-def transactions(limit: int = 50, counterparty: str | None = None,
-                 direction: str = "any") -> dict:
+def transactions(request: Request, limit: int = 50, counterparty: str | None = None,
+                 direction: str = "any", q: str | None = None,
+                 ) -> dict:
     """Операции для списка и аналитики на dashboard-фронтенде."""
+    agent = user_agent(require_user(request))
     try:
-        rows = app.state.agent.repo.search_transactions(
+        rows = agent.repo.search_transactions(
             date_from=None, date_to=date.today(), counterparty_query=counterparty,
-            direction=direction,
-        )[:max(1, min(limit, 100))]
+            direction=direction, text_query=q,
+        )[:max(1, min(limit, 1000))]
         total_in = sum((row.amount for row in rows if row.amount > 0), 0)
         total_out = sum((row.amount for row in rows if row.amount < 0), 0)
         return {
@@ -57,18 +111,71 @@ def transactions(limit: int = 50, counterparty: str | None = None,
             "total_out": str(total_out),
             "transactions": [row.model_dump(mode="json") for row in rows],
         }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(503, str(e)) from e
+
+
+@app.get("/analytics")
+def analytics(request: Request, days: int = 30) -> dict:
+    """Расчёты dashboard по операциям текущего пользователя."""
+    agent = user_agent(require_user(request))
+    try:
+        days = max(7, min(days, 365))
+        today = date.today()
+        rows = agent.repo.search_transactions(date_from=today - timedelta(days=days - 1), date_to=today)
+        by_day: dict[date, dict[str, Decimal]] = {
+            today - timedelta(days=offset): {"income": Decimal("0"), "expense": Decimal("0")}
+            for offset in range(days)
+        }
+        by_category: dict[str, Decimal] = {}
+        for row in rows:
+            bucket = by_day.setdefault(row.date, {"income": Decimal("0"), "expense": Decimal("0")})
+            if row.amount > 0:
+                bucket["income"] += row.amount
+            else:
+                bucket["expense"] += abs(row.amount)
+                by_category[row.category] = by_category.get(row.category, Decimal("0")) + abs(row.amount)
+        return {
+            "days": days,
+            "total_income": str(sum((item["income"] for item in by_day.values()), Decimal("0"))),
+            "total_expense": str(sum((item["expense"] for item in by_day.values()), Decimal("0"))),
+            "daily": [
+                {"date": current.isoformat(), "income": str(by_day[current]["income"]),
+                 "expense": str(by_day[current]["expense"])}
+                for current in sorted(by_day)
+            ],
+            "categories": [{"category": category, "amount": str(amount)}
+                           for category, amount in sorted(by_category.items(), key=lambda item: item[1], reverse=True)],
+        }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(503, str(e)) from e
 
 
 @app.post("/chat", response_model=ChatResponse)
-def chat(req: ChatRequest) -> ChatResponse:
-    return app.state.agent.handle_chat(req)  # sync-def: FastAPI выполнит в threadpool
+def chat(req: ChatRequest, request: Request) -> ChatResponse:
+    user = require_user(request)
+    agent = user_agent(user)
+    scoped = req.model_copy(update={"session_id": f"user:{user['id']}:{req.session_id}"})
+    agent.sessions[scoped.session_id] = app.state.auth.load_chat_history(user["id"], scoped.session_id)
+    result = agent.handle_chat(scoped)  # sync-def: FastAPI выполнит в threadpool
+    app.state.auth.save_chat_history(user["id"], scoped.session_id, agent.sessions[scoped.session_id])
+    result.session_id = req.session_id
+    return result
 
 
 @app.post("/confirm-action", response_model=ConfirmResponse)
-def confirm_action(req: ConfirmRequest) -> ConfirmResponse:
-    res = app.state.agent.confirm(req.action_id, req.confirm)
+def confirm_action(req: ConfirmRequest, request: Request) -> ConfirmResponse:
+    user = require_user(request)
+    agent = user_agent(user)
+    res = agent.confirm(req.action_id, req.confirm)
+    if res is not None:
+        for session_id, history in agent.sessions.items():
+            if session_id.startswith(f"user:{user['id']}:"):
+                app.state.auth.save_chat_history(user["id"], session_id, history)
     if res is None:
         raise HTTPException(404, "Действие не найдено")
     return res
@@ -76,12 +183,15 @@ def confirm_action(req: ConfirmRequest) -> ConfirmResponse:
 
 @app.get("/health")
 def health(deep: bool = False) -> dict:
-    return {"status": "ok", "models": app.state.agent.router.health(deep)}
+    return {"status": "ok", "models": app.state.router.health(deep)}
 
 
 @app.get("/logs")
-def logs(limit: int = 100, event: str | None = None, session_id: str | None = None) -> list[dict]:
-    return get_logs(limit, event, session_id)
+def logs(request: Request, limit: int = 100, event: str | None = None, session_id: str | None = None) -> list[dict]:
+    user = require_user(request)
+    rows = get_logs(limit, event, session_id)
+    prefix = f"user:{user['id']}:"
+    return [row for row in rows if str(row.get("session_id", "")).startswith(prefix)]
 
 
 # Новый фронтенд — статический, чтобы запускался одной командой вместе с API.

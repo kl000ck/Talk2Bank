@@ -115,7 +115,7 @@ class BankAgent:
             if st.awaiting == "llm_question":
                 llm_text = _wrap_short_reply(text, st.question)
             st.reset()
-            return self._llm_loop(req, st, llm_text, ctx, steps, add, history, mark)
+            return self._llm_loop(req, st, text, llm_text, ctx, steps, add, history, mark)
 
         except LLMUnavailableError:
             del history[mark:]
@@ -328,10 +328,14 @@ class BankAgent:
         return intent.intent != "off_topic"
 
     # ============================================================ LLM-цикл
-    def _llm_loop(self, req, st, llm_text, ctx, steps, add, history, mark) -> ChatResponse:
-        history.append({"role": "user", "content": llm_text})
+    def _llm_loop(self, req, st, user_text, llm_text, ctx, steps, add, history, mark) -> ChatResponse:
+        # В историю (её видит пользователь после перезагрузки) идёт исходная реплика, а модели — llm_text.
+        history.append({"role": "user", "content": user_text})
+        u_idx = len(history) - 1
         for _ in range(self.s.agent_max_steps):
-            messages = [{"role": "system", "content": system_prompt()}, *history[-self.s.history_max_messages:]]
+            view = history[:]
+            view[u_idx] = {"role": "user", "content": llm_text}
+            messages = [{"role": "system", "content": system_prompt()}, *view[-self.s.history_max_messages:]]
             msg, model = self.router.orchestrate(messages, self.registry.schemas())
             add("model_call", "Модель выбрала действие" if msg.tool_calls else "Модель сформировала ответ", model=model)
             if not msg.tool_calls:

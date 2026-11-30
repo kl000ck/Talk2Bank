@@ -153,6 +153,7 @@ activemq-data/
 .env
 .envrc
 .venv
+bank-agent/data/
 env/
 venv/
 ENV/
