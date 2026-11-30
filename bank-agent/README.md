@@ -4,17 +4,23 @@
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env        # впишите EXTERNAL_API_KEY; локальная модель: ollama pull qwen2.5:7b-instruct
-uvicorn backend.main:app --reload          # терминал 1
-streamlit run app.py                       # терминал 2
-pytest -q                                  # тесты без реальных LLM
+cp .env.example .env        # необязательно: EXTERNAL_API_KEY; локальная модель: ollama pull qwen2.5:7b-instruct
+uvicorn backend.main:app --reload
+pytest -q
 ```
+
+После запуска откройте `http://127.0.0.1:8000`. Frontend теперь встроен в FastAPI и
+включает регистрацию, вход, светлую/тёмную тему, настройки, поиск операций и AI-чат.
+Данные пользователей хранятся в `data/talk2bank.sqlite3`, пароли — только в виде
+PBKDF2-хешей, авторизация — через HttpOnly-сессию.
 
 ## Структура
 | Файл | Назначение |
 |---|---|
-| `app.py` | Streamlit: чат, цепочка шагов, блок подтверждения платежа, объяснение, логи |
-| `backend/main.py` | FastAPI: `/chat`, `/confirm-action`, `/health`, `/logs` |
+| `frontend/` | Адаптивный dashboard: темы, auth, настройки, поиск операций, чат и подтверждение платежей |
+| `app.py` | Старый Streamlit-интерфейс, оставлен для обратной совместимости |
+| `backend/main.py` | FastAPI: auth, `/account`, `/transactions`, `/chat`, `/confirm-action`, `/health`, `/logs` |
+| `backend/auth.py` | Регистрация, вход, PBKDF2-пароли и HttpOnly-сессии в SQLite |
 | `backend/config.py` | Настройки обеих моделей, таймаутов, лимитов, логов (из `.env`) |
 | `backend/logging_setup.py` | JSON-логи: stdout + `logs/agent.jsonl` + буфер для `/logs` |
 | `backend/schemas.py` | API-схемы, трасса шагов, PendingAction |
@@ -27,6 +33,7 @@ pytest -q                                  # тесты без реальных 
 | `backend/agent/prompts.py` | Системный промпт |
 | `backend/agent/pending.py` | Хранилище неподтверждённых платежей (TTL) |
 | `tests/test_flow.py` | Тесты сценариев с поддельной LLM |
+| `tests/test_auth.py` | Тесты регистрации, хеширования и сессий |
 
 ## Куда расширять
 - Реальный банк: новый класс `BankRepository`, замена в `main.py`.
