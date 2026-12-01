@@ -451,6 +451,7 @@ function eventTitle(item) {
     chat_response: "Ассистент сформировал ответ",
     agent_step: item.title || "Выполнен шаг агента",
     model_call: "Модель обработала запрос",
+    query_rewritten: "Запрос переформулирован",
     tool_call: `Инструмент: ${item.title || "вызов"}`,
     payment_executed: "Платёж проведён",
     payment_cancelled: "Платёж отменён",

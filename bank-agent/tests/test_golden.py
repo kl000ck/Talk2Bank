@@ -38,6 +38,9 @@ class FakeRouter:
     def classify(self, _):
         return IntentResult(intent=self.intent, safe=False)  # safe=False как у реальной модели в логах: игнорируется
 
+    def formalize(self, text):
+        return text
+
     def orchestrate(self, messages, tools):
         assert self.script, "LLM вызван там, где должны были сработать правила"
         self.seen.append(messages)

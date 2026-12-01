@@ -20,6 +20,9 @@ class FakeRouter:
     def classify(self, _):
         return IntentResult(intent="other_banking")
 
+    def formalize(self, text):
+        return text
+
     def orchestrate(self, *_):
         raise AssertionError("LLM не должна вызываться в платёжном сценарии")
 

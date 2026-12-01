@@ -24,14 +24,24 @@ class Msg:
 
 
 class FakeRouter:
-    def __init__(self, script): self.script = list(script)
+    def __init__(self, script, formal=None):
+        self.script = list(script)
+        self.formal = formal
+        self.seen = []
+
     def classify(self, _): return IntentResult(intent="payment")
-    def orchestrate(self, *_): return self.script.pop(0), "external"
+
+    def formalize(self, text):
+        return self.formal or text
+
+    def orchestrate(self, messages, tools=None, **kwargs):
+        self.seen.append(messages)
+        return self.script.pop(0), "external"
 
 
-def make(script, repo=None):
-    settings = Settings(_env_file=None, log_file="logs/test.jsonl")
-    return BankAgent(FakeRouter(script), repo or MockBankRepository(), build_registry(), PendingStore(60),
+def make(script, repo=None, formal=None, **overrides):
+    settings = Settings(_env_file=None, log_file="logs/test.jsonl", **overrides)
+    return BankAgent(FakeRouter(script, formal), repo or MockBankRepository(), build_registry(), PendingStore(60),
                      settings, phone="+375291234567")
 
 
@@ -81,3 +91,24 @@ def test_bank_outage_handled():
     agent = BankAgent(FakeRouter([]), MockBankRepository(outage=True), build_registry(), PendingStore(60), settings)
     response = agent.handle_chat(ChatRequest(session_id="t4", message="баланс"))
     assert response.status == "error" and "недоступ" in response.message.lower()
+
+
+def test_formalized_query_is_used_for_llm_analysis():
+    formal = "Подготовь аналитику расходных операций за ноябрь 2026 года."
+    agent = make([Msg(content="Готово.")], formal=formal)
+    response = agent.handle_chat(
+        ChatRequest(session_id="t5", message="Сделай аналитику расходов за ноябрь 2026")
+    )
+    assert response.status == "answer"
+    assert agent.router.seen[-1][-1]["content"] == formal
+    normalize = [step for step in response.steps if step.kind == "normalize"]
+    assert normalize and normalize[0].detail["formal"] == formal
+
+
+def test_query_rewrite_can_be_disabled():
+    original = "Сделай аналитику расходов за ноябрь 2026"
+    agent = make([Msg(content="Готово.")], formal="Другой текст", query_rewrite=False)
+    response = agent.handle_chat(ChatRequest(session_id="t6", message=original))
+    assert response.status == "answer"
+    assert agent.router.seen[-1][-1]["content"] == original
+    assert not [step for step in response.steps if step.kind == "normalize"]

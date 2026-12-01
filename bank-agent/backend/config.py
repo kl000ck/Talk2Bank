@@ -8,7 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    # --- Внешняя модель ---
+    # --- Внешняя модель (подключение отключено, пока EXTERNAL_API_KEY пуст) ---
     external_api_key: str = ""
     external_base_url: str | None = None
     external_model: str = "gpt-4o"
@@ -17,15 +17,20 @@ class Settings(BaseSettings):
 
     # --- Локальная модель (OpenAI-совместимый endpoint) ---
     enable_local_fallback: bool = True
-    local_base_url: str = "http://localhost:11434/v1"
+    local_base_url: str = "http://127.0.0.1:11434/v1"
     local_api_key: str = "ollama"
     local_model: str = "qwen2.5:7b-instruct"
     local_timeout_s: float = 120.0
     # external_first — сначала внешняя, local_first — сразу локальная.
-    model_priority: Literal["external_first", "local_first"] = "external_first"
+    # Пока внешний ключ пуст, используется только локальная модель.
+    model_priority: Literal["external_first", "local_first"] = "local_first"
 
     # --- Агент / политики ---
     agent_max_steps: int = 8
+    # Нулевой запрос: переформулировать запрос в формальный банковский язык
+    # перед LLM-анализом. Детерминированные ответы (баланс, операции, платёж)
+    # этот шаг не используют.
+    query_rewrite: bool = True
     # Восстанавливать псевдо-вызовы локальной модели (getBalance(), JSON и т.п.).
     tool_call_repair: bool = True
     tool_call_repair_max: int = 2

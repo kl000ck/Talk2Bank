@@ -7,8 +7,9 @@
   4. валютные/граничные вопросы;
   5. вопросы про баланс — ответ по данным счёта, 0 обращений к LLM;
   6. запросы операций/выписки — разбор периода правилами и текстовый список, 0 обращений к LLM;
-  7. проверка области (LLM-классификатор только для первой нетипичной реплики);
-  8. остальное — цикл LLM с tool calling (сложная аналитика и т.д.)."""
+  7. нулевой запрос — переформулировка в формальный банковский язык (LLM, fail-open);
+  8. проверка области (LLM-классификатор только для первой нетипичной реплики);
+  9. остальное — цикл LLM с tool calling (сложная аналитика и т.д.)."""
 import json
 from datetime import date
 from decimal import Decimal
@@ -135,15 +136,18 @@ class BankAgent:
                 st.reset()
                 return self._transactions_answer(req, tq, ctx, steps, add, history, text)
 
-            if not self._in_scope(text, history, add):  # 7
+            llm_text = text  # 7
+            if st.awaiting == "llm_question":
+                llm_text = _wrap_short_reply(text, st.question)
+            elif self.s.query_rewrite:
+                llm_text = self._formalize_query(llm_text, add)
+
+            if not self._in_scope(llm_text, history, add):  # 8
                 add("decision", "Запрос вне банковской области", ok=False)
                 return self._reply(req, "refused", REFUSAL_SCOPE, steps, history, text)
 
-            llm_text = text  # 8
-            if st.awaiting == "llm_question":
-                llm_text = _wrap_short_reply(text, st.question)
             st.reset()
-            return self._llm_loop(req, st, text, llm_text, ctx, steps, add, history, mark)
+            return self._llm_loop(req, st, text, llm_text, ctx, steps, add, history, mark)  # 9
 
         except LLMUnavailableError:
             del history[mark:]
@@ -440,6 +444,23 @@ class BankAgent:
         if data["count"] > len(data["transactions"]):
             lines.append(f"Показаны первые {len(data['transactions'])} из {data['count']}.")
         return self._reply(req, "answer", "\n".join(lines), steps, history, text)
+
+    # ============================================================ нулевой запрос
+    def _formalize_query(self, text: str, add) -> str:
+        """Переформулирует запрос перед LLM-анализом. Ошибка не блокирует запрос."""
+        formalize = getattr(self.router, "formalize", None)
+        if formalize is None:
+            return text
+        try:
+            formal = (formalize(text) or "").strip()
+        except Exception as e:
+            log_event("query_rewrite_error", level=30, error=repr(e))
+            return text
+        if not formal:
+            return text
+        title = "Запрос переформулирован" if formal != text else "Запрос уже формальный"
+        add("normalize", title, original=text[:500], formal=formal[:500])
+        return formal
 
     # ============================================================ область
     def _in_scope(self, text: str, history: list[dict], add) -> bool:

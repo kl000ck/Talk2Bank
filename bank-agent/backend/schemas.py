@@ -14,7 +14,7 @@ ConfirmStatus = Literal["confirmed", "cancelled", "expired", "failed", "awaiting
 class StepRecord(BaseModel):
     """Один шаг цепочки — показывается пользователю в UI и попадает в объяснение."""
     index: int
-    kind: Literal["classify", "model_call", "tool_call", "decision", "error"]
+    kind: Literal["normalize", "classify", "model_call", "tool_call", "decision", "error"]
     title: str
     detail: dict[str, Any] = Field(default_factory=dict)
     model: str | None = None
