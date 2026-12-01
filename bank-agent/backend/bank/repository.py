@@ -31,3 +31,11 @@ class BankRepository(ABC):
     @abstractmethod
     def execute_payment(self, draft: PaymentDraft) -> PaymentResult:
         """Проводит платёж. Идемпотентен по draft.idempotency_key. Вызывается только после подтверждения."""
+
+    @abstractmethod
+    def top_up_for_test(self, amount: Decimal, purpose: str) -> Transaction:
+        """Зачисляет тестовые средства.
+
+        Это административная операция тестового режима, а не инструмент агента.
+        В production-реализации такой метод не должен использоваться.
+        """

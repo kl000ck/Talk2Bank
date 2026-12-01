@@ -120,3 +120,16 @@ class MockBankRepository(BankRepository):
                                balance_after=self._account.balance)
         self._executed[draft.idempotency_key] = result
         return result
+
+    def top_up_for_test(self, amount: Decimal, purpose: str) -> Transaction:
+        """Отдельная функция тестового режима: пополняет mock-счёт без участия агента."""
+        self._check_available()
+        if amount <= 0:
+            raise BankError("INVALID_AMOUNT", "Сумма пополнения должна быть больше нуля.")
+        self._account.balance += amount
+        transaction = Transaction(
+            tx_id=f"tx_{uuid.uuid4().hex[:8]}", date=date.today(), amount=amount,
+            counterparty_name="Тестовое пополнение", purpose=purpose, category="income",
+        )
+        self._transactions.append(transaction)
+        return transaction

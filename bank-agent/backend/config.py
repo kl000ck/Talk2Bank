@@ -34,6 +34,11 @@ class Settings(BaseSettings):
 
     # --- Mock-банк ---
     mock_bank_outage: bool = False
+    # --- Изолированный тестовый режим ---
+    # По умолчанию выключен: пополнение не должно существовать в обычной среде.
+    test_mode: bool = False
+    test_mode_top_up_key: str = ""
+    test_mode_max_top_up_amount: float = 10_000_000.0
 
     # --- Frontend ---
     backend_url: str = "http://localhost:8000"

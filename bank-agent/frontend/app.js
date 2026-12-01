@@ -50,8 +50,37 @@ function populateUser(user) {
   $('.welcome-row h1').innerHTML = `Добрый вечер, ${escapeHtml(name)} <span>✦</span>`;
 }
 async function checkAuth() {
-  try { const result = await api('/auth/me'); populateUser(result.user); showAuth(false); await loadDashboard(); await loadChatHistory(); }
+  try { const result = await api('/auth/me'); populateUser(result.user); showAuth(false); await loadTestMode(); await loadDashboard(); await loadChatHistory(); }
   catch { showAuth(true); }
+}
+
+async function loadTestMode() {
+  try {
+    const result = await api('/test-mode/status');
+    $('#testModeRow').hidden = !result.enabled;
+    $('#testTopUpBtn').dataset.requiresKey = result.requires_key ? 'true' : 'false';
+  } catch { $('#testModeRow').hidden = true; }
+}
+
+async function topUpTestBalance() {
+  const amount = window.prompt('Сумма тестового пополнения в ₽:', '100000');
+  if (amount === null || !amount.trim()) return;
+  const purpose = window.prompt('Назначение операции:', 'Тестовое пополнение') || 'Тестовое пополнение';
+  const headers = {};
+  if ($('#testTopUpBtn').dataset.requiresKey === 'true') {
+    const key = window.prompt('Ключ тестового режима:');
+    if (key === null) return;
+    headers['X-Test-Mode-Key'] = key;
+  }
+  try {
+    const result = await api('/test-mode/top-up', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ amount: amount.replace(',', '.'), purpose }),
+    });
+    toast(`Баланс пополнен на ${money(result.transaction.amount)}`, 'success');
+    await loadDashboard();
+  } catch (error) { toast(error.message || 'Не удалось пополнить тестовый баланс'); }
 }
 async function submitLogin(event) {
   event.preventDefault(); setAuthError(); const form = new FormData(event.currentTarget);
@@ -265,7 +294,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#loadMore').addEventListener('click', toggleAllTransactions);
   $$('.suggestions button, .chat-suggestions button').forEach((button) => button.addEventListener('click', () => sendPrompt(button.dataset.prompt))); $$('.filter-btn').forEach((button) => button.addEventListener('click', () => { $$('.filter-btn').forEach((item) => item.classList.remove('active')); button.classList.add('active'); state.filter = button.dataset.filter; state.showAllTransactions = false; renderTransactions(); }));
   $$('[data-scroll]').forEach((button) => button.addEventListener('click', () => document.getElementById(button.dataset.scroll)?.scrollIntoView({ behavior: 'smooth' })));
-  $$('[data-settings]').forEach((button) => button.addEventListener('click', (event) => { event.preventDefault(); openSettings(); })); $('#closeSettings')?.addEventListener('click', () => $('#settingsModal').classList.remove('open')); $('.settings-backdrop')?.addEventListener('click', () => $('#settingsModal').classList.remove('open')); $('#settingsTheme').addEventListener('click', toggleTheme); $('#logoutBtn').addEventListener('click', logout);
+  $$('[data-settings]').forEach((button) => button.addEventListener('click', (event) => { event.preventDefault(); openSettings(); })); $('#closeSettings')?.addEventListener('click', () => $('#settingsModal').classList.remove('open')); $('.settings-backdrop')?.addEventListener('click', () => $('#settingsModal').classList.remove('open')); $('#settingsTheme').addEventListener('click', toggleTheme); $('#testTopUpBtn')?.addEventListener('click', topUpTestBalance); $('#logoutBtn').addEventListener('click', logout);
   $('#analyticsPeriod').addEventListener('change', async (event) => { try { renderAnalytics(await api(`/analytics?days=${event.target.value}`)); } catch { toast('Не удалось обновить аналитику'); } });
   $('#openActivityLog').addEventListener('click', openActivityLog); $('#closeActivityLog').addEventListener('click', () => $('#activityModal').classList.remove('open')); $('.activity-backdrop').addEventListener('click', () => $('#activityModal').classList.remove('open'));
   $$('.log-filter').forEach((button) => button.addEventListener('click', () => { $$('.log-filter').forEach((item) => item.classList.remove('active')); button.classList.add('active'); renderEventLog(button.dataset.logFilter); }));

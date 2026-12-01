@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 
 from backend.agent.core import BankAgent
@@ -16,7 +16,7 @@ from backend.bank.user_repository import UserBankRepository
 from backend.config import get_settings
 from backend.llm.router import ModelRouter
 from backend.logging_setup import get_logs, log_event, setup_logging
-from backend.schemas import ChatRequest, ChatResponse, ConfirmRequest, ConfirmResponse
+from backend.schemas import ChatRequest, ChatResponse, ConfirmRequest, ConfirmResponse, TestTopUpRequest
 
 
 @asynccontextmanager
@@ -90,6 +90,39 @@ def account(request: Request) -> dict:
         return user_agent(user).repo.get_account().model_dump(mode="json")
     except Exception as e:
         raise HTTPException(503, str(e)) from e
+
+
+@app.get("/test-mode/status")
+def test_mode_status(request: Request) -> dict:
+    """Показывает UI, доступна ли отдельная функция тестового пополнения."""
+    require_user(request)
+    return {
+        "enabled": app.state.settings.test_mode,
+        "requires_key": bool(app.state.settings.test_mode_top_up_key),
+    }
+
+
+@app.post("/test-mode/top-up")
+def test_mode_top_up(req: TestTopUpRequest, request: Request,
+                     x_test_mode_key: str | None = Header(default=None)) -> dict:
+    """Зачислить mock-средства вручную. AI-агент этот endpoint не вызывает."""
+    user = require_user(request)
+    settings = app.state.settings
+    if not settings.test_mode:
+        raise HTTPException(404, "Тестовый режим выключен")
+    if settings.test_mode_top_up_key and x_test_mode_key != settings.test_mode_top_up_key:
+        raise HTTPException(403, "Неверный ключ тестового режима")
+    if req.amount > Decimal(str(settings.test_mode_max_top_up_amount)):
+        raise HTTPException(422, f"Максимальное тестовое пополнение: {settings.test_mode_max_top_up_amount:,.2f} ₽")
+    try:
+        transaction = user_agent(user).repo.top_up_for_test(req.amount, req.purpose)
+        account_data = user_agent(user).repo.get_account()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, str(exc)) from exc
+    log_event("test_funds_added", user_id=user["id"], amount=str(req.amount), purpose=req.purpose)
+    return {"account": account_data.model_dump(mode="json"), "transaction": transaction.model_dump(mode="json")}
 
 
 @app.get("/transactions")

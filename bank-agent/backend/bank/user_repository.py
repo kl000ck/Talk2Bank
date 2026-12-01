@@ -153,3 +153,28 @@ class UserBankRepository(BankRepository):
             db.execute("INSERT INTO bank_payments(user_id, idempotency_key, result_json) VALUES (?, ?, ?)",
                        (self.user_id, draft.idempotency_key, result.model_dump_json()))
             return result
+
+    def top_up_for_test(self, amount: Decimal, purpose: str) -> Transaction:
+        """Атомарно зачисляет тестовые деньги и записывает входящую операцию.
+
+        Метод вызывается только отдельным endpoint тестового режима. В реестр
+        инструментов агента он намеренно не входит.
+        """
+        self._check_available()
+        if amount <= 0:
+            raise BankError("INVALID_AMOUNT", "Сумма пополнения должна быть больше нуля.")
+        transaction = Transaction(
+            tx_id=f"tx_{uuid.uuid4().hex[:8]}", date=date.today(), amount=amount,
+            counterparty_name="Тестовое пополнение", purpose=purpose, category="income",
+        )
+        with self._connect() as db:
+            row = db.execute("SELECT balance FROM bank_accounts WHERE user_id = ?", (self.user_id,)).fetchone()
+            balance = Decimal(row["balance"] or "0") + amount
+            db.execute("UPDATE bank_accounts SET balance = ? WHERE user_id = ?", (str(balance), self.user_id))
+            db.execute(
+                """INSERT INTO bank_transactions(user_id, tx_id, tx_date, amount, counterparty_name, purpose, category)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (self.user_id, transaction.tx_id, transaction.date.isoformat(), str(amount),
+                 transaction.counterparty_name, purpose, transaction.category),
+            )
+        return transaction

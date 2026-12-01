@@ -1,5 +1,6 @@
 """Схемы API и трассировки работы агента."""
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -53,3 +54,9 @@ class ChatResponse(BaseModel):
 class ConfirmRequest(BaseModel):
     action_id: str
     confirm: bool
+
+
+class TestTopUpRequest(BaseModel):
+    """Запрос управляющей функции тестового режима, не инструмент агента."""
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    purpose: str = Field(default="Тестовое пополнение", min_length=3, max_length=200)
