@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from backend.bank.models import PaymentDraft, PaymentResult
 
 ChatStatus = Literal["answer", "needs_clarification", "needs_confirmation", "refused", "error"]
+ConfirmStatus = Literal["confirmed", "cancelled", "expired", "failed", "awaiting_sms", "invalid_code"]
 
 
 class StepRecord(BaseModel):
@@ -26,7 +27,13 @@ class PendingAction(BaseModel):
     type: Literal["payment"] = "payment"
     draft: PaymentDraft
     created_at: datetime
-    status: Literal["pending", "confirmed", "cancelled", "expired", "failed"] = "pending"
+    status: Literal["awaiting_sms", "pending", "confirmed", "cancelled", "expired", "failed"] = "awaiting_sms"
+    sms_required: bool = True
+    phone_masked: str | None = None              # +79 ••• •••-45-67
+    phone: str = Field(default="", exclude=True, repr=False)  # только внутри сервера, в API не попадает
+    sms_sent_at: datetime | None = None
+    sms_debug_code: str | None = None            # только mock + SMS_DEBUG=true
+    sms_attempts_left: int | None = None
 
 
 class ChatRequest(BaseModel):
@@ -36,9 +43,12 @@ class ChatRequest(BaseModel):
 
 class ConfirmResponse(BaseModel):
     action_id: str
-    status: Literal["confirmed", "cancelled", "expired", "failed"]
+    status: ConfirmStatus
     message: str
     result: PaymentResult | None = None
+    phone_masked: str | None = None
+    sms_debug_code: str | None = None
+    sms_attempts_left: int | None = None
 
 
 class ChatResponse(BaseModel):
@@ -48,12 +58,17 @@ class ChatResponse(BaseModel):
     explanation: str = ""
     steps: list[StepRecord] = Field(default_factory=list)
     pending_action: PendingAction | None = None
-    resolved_action: ConfirmResponse | None = None  # платёж подтверждён/отменён текстом «да/нет»
+    resolved_action: ConfirmResponse | None = None  # платёж подтверждён/отменён текстом «да/нет» или SMS-кодом
 
 
 class ConfirmRequest(BaseModel):
     action_id: str
     confirm: bool
+    code: str | None = Field(default=None, max_length=12, description="SMS-код подтверждения")
+
+
+class ResendSmsRequest(BaseModel):
+    action_id: str
 
 
 class TestTopUpRequest(BaseModel):

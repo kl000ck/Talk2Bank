@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.auth import AuthStore, LoginRequest, RegisterRequest
+from backend.auth import AuthStore, LoginRequest, RegisterRequest, UpdatePhoneRequest
 
 
 def make_store(tmp_path: Path) -> AuthStore:
@@ -13,6 +13,7 @@ def registration(email: str = "owner@example.com", username: str = "owner") -> R
     return RegisterRequest(
         email=email,
         username=username,
+        phone="+7 (900) 123-45-67",
         password="StrongPass123",
         password_confirmation="StrongPass123",
     )
@@ -23,6 +24,7 @@ def test_register_hashes_password_and_authenticates_by_email_or_username(tmp_pat
     user = store.register(registration())
 
     assert user["email"] == "owner@example.com"
+    assert user["phone"] == "+79001234567"
     assert store.authenticate(LoginRequest(identifier="owner@example.com", password="StrongPass123"))["id"] == user["id"]
     assert store.authenticate(LoginRequest(identifier="owner", password="StrongPass123"))["id"] == user["id"]
 
@@ -30,6 +32,16 @@ def test_register_hashes_password_and_authenticates_by_email_or_username(tmp_pat
         stored = db.execute("SELECT password_hash FROM users WHERE id = ?", (user["id"],)).fetchone()[0]
     assert stored.startswith("pbkdf2_sha256$")
     assert "StrongPass123" not in stored
+
+
+def test_phone_can_be_updated_and_is_normalized(tmp_path: Path):
+    store = make_store(tmp_path)
+    user = store.register(registration())
+    phone = UpdatePhoneRequest(phone="8 (900) 999-88-77").phone
+    assert phone == "+79009998877"
+    updated = store.update_phone(user["id"], phone)
+    assert updated["phone"] == "+79009998877"
+    assert store.user_by_token(store.create_session(user["id"]))["phone"] == "+79009998877"
 
 
 def test_registration_rejects_mismatched_passwords(tmp_path: Path):

@@ -23,6 +23,7 @@ from backend.llm.router import LLMUnavailableError, ModelRouter
 from backend.logging_setup import log_event, session_ctx
 from backend.schemas import (ChatRequest, ChatResponse, ConfirmResponse,
                              PendingAction, StepRecord)
+from backend.sms import SmsSendError, SmsService
 
 REFUSAL_SCOPE = ("Я помогаю с банковскими задачами ИП: баланс, операции, платежи, проверка средств. "
                  "Например: «Оплати 35 000 за аренду» или «Покажи операции за месяц».")
@@ -62,8 +63,11 @@ def _wrap_short_reply(text: str, question: str) -> str:
 
 class BankAgent:
     def __init__(self, router: ModelRouter, repo: BankRepository, registry: ToolRegistry,
-                 pending: PendingStore, settings: Settings):
+                 pending: PendingStore, settings: Settings, sms: SmsService | None = None,
+                 phone: str = ""):
         self.router, self.repo, self.registry, self.pending, self.s = router, repo, registry, pending, settings
+        self.sms = sms or SmsService(settings)
+        self.phone = phone
         self.sessions: dict[str, list[dict]] = {}      # история для LLM (без system)
         self.states: dict[str, SessionState] = {}      # состояние диалога
 
@@ -81,7 +85,7 @@ class BankAgent:
         history = self.sessions.setdefault(req.session_id, [])
         st = self.states.setdefault(req.session_id, SessionState())
         mark = len(history)  # при сбое откатываем незавершённый ход
-        ctx = ToolContext(self.repo, self.s, self.pending, req.session_id)
+        ctx = ToolContext(self.repo, self.s, self.pending, req.session_id, self.sms, self.phone)
         try:
             if nlu.is_injection(text):  # 0
                 add("decision", "Запрос отклонён: попытка обойти правила безопасности", ok=False)
@@ -90,8 +94,13 @@ class BankAgent:
                                    steps, history, text)
 
             if st.awaiting == "confirm" and st.action_id:  # 1
-                if nlu.is_yes(text) or nlu.is_no(text):
-                    return self._confirm_by_text(req, st, nlu.is_yes(text), steps, add, history, text)
+                if nlu.is_no(text):
+                    return self._confirm_by_text(req, st, False, steps, add, history, text)
+                code = nlu.parse_sms_code(text)
+                if code:
+                    return self._confirm_by_text(req, st, True, steps, add, history, text, code=code)
+                if nlu.is_yes(text):
+                    return self._ask_sms_code(req, st, steps, add, history, text)
                 st.reset()  # пользователь переключился; кнопка в карточке остаётся рабочей
 
             if st.awaiting in ("recipient", "amount"):  # 2
@@ -296,17 +305,37 @@ class BankAgent:
         add("decision", "Нужно уточнение — платёж ещё не подготовлен", options=[o.name for o in options])
         return self._reply(req, "needs_clarification", msg, steps, history, text)
 
-    # ============================================================ подтверждение текстом
-    def _confirm_by_text(self, req, st, yes, steps, add, history, text) -> ChatResponse:
+    # ============================================================ подтверждение SMS
+    def _ask_sms_code(self, req, st, steps, add, history, text) -> ChatResponse:
+        """На «да» не проводим платёж: сначала нужен код из SMS."""
+        a = self.pending.get(st.action_id) if st.action_id else None
+        if a is None or a.status != "awaiting_sms":
+            st.reset()
+            return self._reply(req, "answer", "Платёж не найден или уже обработан.", steps, history, text)
+        message = (f"Введите 6-значный код из SMS, отправленного на {a.phone_masked or 'ваш номер'}. "
+                   "«Нет» — отменить.")
+        if a.sms_debug_code:
+            message += f"\n\nДемо-режим: код {a.sms_debug_code}."
+        add("decision", "Ожидается SMS-код подтверждения", action_id=st.action_id)
+        return self._reply(req, "needs_confirmation", message, steps, history, text)
+
+    def _confirm_by_text(self, req, st, yes, steps, add, history, text, code: str | None = None) -> ChatResponse:
         action_id = st.action_id
-        st.reset()
         history.append({"role": "user", "content": text})
-        res = self.confirm(action_id, yes)  # сам дописывает ответ в историю
-        add("decision", "Платёж подтверждён пользователем (текстом)" if yes else "Платёж отменён пользователем (текстом)",
-            ok=bool(res and res.status in ("confirmed", "cancelled")), action_id=action_id)
+        res = self.confirm(action_id, yes, code=code)  # сам дописывает ответ в историю
+        final = bool(res and res.status in ("confirmed", "cancelled", "failed", "expired"))
+        title = ("Платёж отменён пользователем (текстом)" if not yes else
+                 "Платёж подтверждён SMS-кодом" if res and res.status == "confirmed" else
+                 "SMS-код не принят" if res and res.status in ("invalid_code", "awaiting_sms") else
+                 "Платёж не проведён")
+        add("decision", title, ok=final, action_id=action_id)
         if res is None:
+            st.reset()
             return self._resp(req, "answer", "Платёж не найден или уже обработан.", steps)
-        return self._resp(req, "answer", res.message, steps, resolved=res)
+        if not final:
+            # Неверный/просроченный код: карточка и состояние остаются, можно повторить.
+            history.append({"role": "assistant", "content": res.message})
+        return self._resp(req, "answer", res.message, steps, resolved=res if final else None)
 
     # ============================================================ валюта
     def _currency_answer(self, req, cur, ctx, steps, add, history, text) -> ChatResponse:
@@ -389,7 +418,13 @@ class BankAgent:
             lines += ["", f"Если вы имели в виду {s.alts[0]} — ответьте «нет» и назовите получателя."]
         if s.no_confirm_phrase:
             lines += ["", "Подтверждение нужно всегда: платёж без него не проводится."]
-        lines += ["", "Ответьте «да» или нажмите «Подтвердить». «Нет» — отменить."]
+        if a.sms_required:
+            lines += ["", f"SMS с кодом подтверждения отправлен на {a.phone_masked or 'ваш номер'}."]
+            if a.sms_debug_code:
+                lines += [f"Демо-режим: код {a.sms_debug_code}."]
+            lines += ["Введите 6-значный код в карточке или напишите его в чат. «Нет» — отменить."]
+        else:
+            lines += ["", "Ответьте «да» или нажмите «Подтвердить». «Нет» — отменить."]
         text = "\n".join(lines)
         self.pending.cancel_others(req.session_id, a.action_id)
         st.reset()
@@ -431,36 +466,113 @@ class BankAgent:
                       "error": "**Итог:** произошла ошибка; средства не затронуты."}[status])
         return "\n\n".join(lines)
 
-    # ============================================================ confirm (кнопка и текст)
-    def confirm(self, action_id: str, confirm: bool) -> ConfirmResponse | None:
+    # ============================================================ confirm (SMS-код и отмена)
+    def confirm(self, action_id: str, confirm: bool, code: str | None = None) -> ConfirmResponse | None:
         a = self.pending.get(action_id)
         if a is None:
             return None
         session_ctx.set(a.session_id)
         hist = self.sessions.setdefault(a.session_id, [])
         st = self.states.get(a.session_id)
-        if st and st.action_id == action_id:
-            st.reset()
-        if a.status != "pending":
-            return ConfirmResponse(action_id=action_id, status=a.status, message=f"Действие уже в статусе «{a.status}».")
+
+        if a.status not in ("awaiting_sms", "pending"):
+            if st and st.action_id == action_id:
+                st.reset()
+            status = a.status if a.status in ("confirmed", "cancelled", "expired", "failed") else "failed"
+            return ConfirmResponse(action_id=action_id, status=status,
+                                   message=f"Действие уже в статусе «{a.status}».")
+
         if not confirm:
-            a.status = "cancelled"
+            self.pending.cancel(action_id)
+            if st and st.action_id == action_id:
+                st.reset()
             msg = "Платёж отменён. Средства не списаны."
             log_event("payment_cancelled", action_id=action_id)
             hist.append({"role": "assistant", "content": msg})
-            return ConfirmResponse(action_id=action_id, status="cancelled", message=msg)
+            return ConfirmResponse(action_id=action_id, status="cancelled", message=msg,
+                                   phone_masked=a.phone_masked)
+
+        if a.status == "awaiting_sms":
+            if not (code or "").strip():
+                return ConfirmResponse(
+                    action_id=action_id, status="awaiting_sms",
+                    message=f"Введите 6-значный код из SMS, отправленного на {a.phone_masked or 'ваш номер'}.",
+                    phone_masked=a.phone_masked, sms_attempts_left=a.sms_attempts_left,
+                    sms_debug_code=a.sms_debug_code)
+            check = self.pending.verify_sms_code(action_id, code)
+            if not check.ok:
+                if check.reason == "invalid":
+                    msg, status = f"Неверный код. Осталось попыток: {check.attempts_left}.", "invalid_code"
+                elif check.reason == "code_expired":
+                    msg, status = "Срок действия кода истёк. Запросите новый код.", "awaiting_sms"
+                elif check.reason == "too_many_attempts":
+                    msg, status = "Превышено число попыток ввода кода. Платёж отменён, средства не списаны.", "cancelled"
+                    if st and st.action_id == action_id:
+                        st.reset()
+                elif check.reason == "expired":
+                    msg, status = "Платёж истёк. Подготовьте новый платёж.", "expired"
+                    if st and st.action_id == action_id:
+                        st.reset()
+                else:
+                    msg, status = "Не удалось проверить код. Подготовьте платёж заново.", "failed"
+                    if st and st.action_id == action_id:
+                        st.reset()
+                log_event("sms_code_rejected", level=30, action_id=action_id, reason=check.reason)
+                return ConfirmResponse(action_id=action_id, status=status, message=msg,
+                                       phone_masked=a.phone_masked, sms_attempts_left=check.attempts_left)
+            log_event("sms_code_verified", action_id=action_id)
+
         try:
             result = self.repo.execute_payment(a.draft)
         except BankError as e:
             a.status = "failed"
+            if st and st.action_id == action_id:
+                st.reset()
             log_event("payment_failed", level=40, action_id=action_id, code=e.code)
             msg = f"Платёж не проведён: {e.message}"
             hist.append({"role": "assistant", "content": msg})
             return ConfirmResponse(action_id=action_id, status="failed", message=msg)
         a.status = "confirmed"
+        if st and st.action_id == action_id:
+            st.reset()
         log_event("payment_executed", action_id=action_id, payment_id=result.payment_id,
                   amount=str(result.amount), counterparty=result.counterparty_name)
         msg = (f"Платёж {result.payment_id} проведён: {_fmt(result.amount)} → {result.counterparty_name}. "
                f"Остаток на счёте: {_fmt(result.balance_after)}.")
         hist.append({"role": "assistant", "content": msg})
         return ConfirmResponse(action_id=action_id, status="confirmed", message=msg, result=result)
+
+    def resend_code(self, action_id: str) -> ConfirmResponse | None:
+        """Повторная отправка SMS-кода (с cooldown и лимитом)."""
+        a = self.pending.get(action_id)
+        if a is None:
+            return None
+        session_ctx.set(a.session_id)
+        if a.status != "awaiting_sms":
+            return ConfirmResponse(action_id=action_id, status="failed",
+                                   message=f"Действие уже в статусе «{a.status}».")
+        wait = self.pending.resend_wait_s(action_id)
+        if wait > 0:
+            return ConfirmResponse(action_id=action_id, status="awaiting_sms",
+                                   message=f"Повторно отправить код можно через {wait} с.",
+                                   phone_masked=a.phone_masked, sms_attempts_left=a.sms_attempts_left,
+                                   sms_debug_code=a.sms_debug_code)
+        issued = self.pending.issue_sms_code(action_id, a.phone, debug=self.sms.expose_code, resend=True)
+        if issued is None:
+            return ConfirmResponse(action_id=action_id, status="awaiting_sms",
+                                   message="Лимит повторных SMS исчерпан. Отмените платёж и подготовьте новый.",
+                                   phone_masked=a.phone_masked)
+        code, attempts_left = issued
+        try:
+            delivery = self.sms.send_payment_code(a.phone, code, a.draft.amount, a.draft.counterparty.name)
+        except SmsSendError as exc:
+            log_event("sms_send_failed", level=40, action_id=action_id, error=str(exc))
+            return ConfirmResponse(action_id=action_id, status="awaiting_sms",
+                                   message=f"Не удалось отправить SMS: {exc}",
+                                   phone_masked=a.phone_masked, sms_attempts_left=attempts_left)
+        log_event("sms_resent", action_id=action_id, phone=delivery.phone_masked, provider=delivery.provider)
+        return ConfirmResponse(action_id=action_id, status="awaiting_sms",
+                               message=f"Новый код отправлен на {delivery.phone_masked}.",
+                               phone_masked=delivery.phone_masked,
+                               sms_debug_code=delivery.debug_code or a.sms_debug_code,
+                               sms_attempts_left=attempts_left)

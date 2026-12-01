@@ -26,7 +26,7 @@ def make_agent(tmp_path):
                        "counterparty_name, purpose, category) VALUES (1,?,?,?,?,?,?,?)",
                        (f"t{i}", d(days), amt, cp, name, purpose, cat))
     s = Settings(_env_file=None, log_file="logs/test.jsonl")
-    return BankAgent(FakeRouter(), repo, build_registry(), PendingStore(60), s)
+    return BankAgent(FakeRouter(), repo, build_registry(), PendingStore(60), s, phone="+79001234567")
 
 
 def say(a, text):
@@ -44,13 +44,17 @@ def test_rent_inferred_from_history_and_confirmed_by_text(tmp_path):
     a = make_agent(tmp_path)
     r = say(a, "Оплати 35400 за аренду")
     assert r.status == "needs_confirmation" and r.pending_action.draft.counterparty.counterparty_id == "cp_003"
+    pending = r.pending_action
     r = say(a, "Да")
+    assert r.status == "needs_confirmation" and "код" in r.message.lower()
+    r = say(a, pending.sms_debug_code)
     assert r.resolved_action.status == "confirmed"
     assert a.repo.get_account().balance == 385200.50 - 35400
 
 
 def test_new_user_with_zero_balance_gets_clear_message(tmp_path):
     repo = UserBankRepository(7, "new", tmp_path / "bank.sqlite3")
-    a = BankAgent(FakeRouter(), repo, build_registry(), PendingStore(60), Settings(_env_file=None, log_file="logs/test.jsonl"))
+    a = BankAgent(FakeRouter(), repo, build_registry(), PendingStore(60),
+                  Settings(_env_file=None, log_file="logs/test.jsonl"), phone="+79001234567")
     r = say(a, "Оплати ромашке 5000")
     assert r.status == "answer" and "не хватает" in r.message

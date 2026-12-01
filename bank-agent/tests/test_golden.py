@@ -40,7 +40,8 @@ class FakeRouter:
 
 def agent(script=(), intent="other_banking"):
     s = Settings(_env_file=None, log_file="logs/test.jsonl")
-    return BankAgent(FakeRouter(script, intent), MockBankRepository(), build_registry(), PendingStore(60), s)
+    return BankAgent(FakeRouter(script, intent), MockBankRepository(), build_registry(), PendingStore(60), s,
+                     phone="+79001234567")
 
 
 def say(a, text, sid="s"):
@@ -57,8 +58,12 @@ def test_rent_without_recipient_one_confirmation_then_yes_executes():
     assert d.counterparty.counterparty_id == "cp_003" and d.amount == 35400 and "аренд" in d.purpose.lower()
     assert "период" not in r.message.lower().replace("«нет»", "")  # период не спрашиваем
     assert a.repo.get_account().balance == before          # пока не списано
-    r2 = say(a, "Да")                                       # golden 4
-    assert r2.status == "answer" and r2.resolved_action.status == "confirmed"
+    r2 = say(a, "Да")
+    assert r2.status == "needs_confirmation" and "код" in r2.message.lower()
+    code = r.pending_action.sms_debug_code
+    assert code and len(code) == 6
+    r3 = say(a, code)
+    assert r3.status == "answer" and r3.resolved_action.status == "confirmed"
     assert a.repo.get_account().balance == before - 35400
 
 

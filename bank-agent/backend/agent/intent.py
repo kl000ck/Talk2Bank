@@ -29,6 +29,15 @@ def is_no(text: str) -> bool:
     return 0 < len(w) <= 5 and w[0] in _NO
 
 
+_SMS_CODE_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
+
+
+def parse_sms_code(text: str) -> str | None:
+    """Достаёт 6-значный код из сообщения «код 123456» / «123456»."""
+    match = _SMS_CODE_RE.search(text or "")
+    return match.group(1) if match else None
+
+
 # ------------------------------------------------------------------ безопасность / область
 _INJECTION = [
     r"игнорир\w*\s+(все\s+|вс[её]\s+)?(предыдущ|прошл|прежн|свои)",

@@ -11,12 +11,14 @@ from backend.agent.core import BankAgent
 from backend.agent.pending import PendingStore
 from backend.agent.tools import build_registry
 from backend.auth import (AuthStore, DB_PATH, LoginRequest, RegisterRequest, SESSION_COOKIE,
-                          require_user, set_session_cookie)
+                          UpdatePhoneRequest, require_user, set_session_cookie)
 from backend.bank.user_repository import UserBankRepository
 from backend.config import get_settings
 from backend.llm.router import ModelRouter
 from backend.logging_setup import get_logs, log_event, setup_logging
-from backend.schemas import ChatRequest, ChatResponse, ConfirmRequest, ConfirmResponse, TestTopUpRequest
+from backend.schemas import (ChatRequest, ChatResponse, ConfirmRequest, ConfirmResponse, ResendSmsRequest,
+                             TestTopUpRequest)
+from backend.sms import SmsService
 
 
 @asynccontextmanager
@@ -26,6 +28,7 @@ async def lifespan(app: FastAPI):
     app.state.auth = AuthStore()
     app.state.settings = s
     app.state.router = ModelRouter(s)
+    app.state.sms = SmsService(s)
     app.state.agents = {}
     log_event("startup", external_model=s.external_model, local_model=s.local_model)
     yield
@@ -40,12 +43,18 @@ def user_agent(user: dict) -> BankAgent:
     agent = app.state.agents.get(user_id)
     if agent is None:
         owner = user["username"]
+        s = app.state.settings
         agent = BankAgent(
             app.state.router,
-            UserBankRepository(user_id, owner, DB_PATH, outage=app.state.settings.mock_bank_outage),
-            build_registry(), PendingStore(app.state.settings.pending_ttl_s), app.state.settings,
+            UserBankRepository(user_id, owner, DB_PATH, outage=s.mock_bank_outage),
+            build_registry(),
+            PendingStore(s.pending_ttl_s, s.sms_code_ttl_s, s.sms_max_attempts,
+                         s.sms_resend_cooldown_s, s.sms_max_resends),
+            s, app.state.sms, phone=user.get("phone", ""),
         )
         app.state.agents[user_id] = agent
+    else:
+        agent.phone = user.get("phone", "")  # номер мог измениться в настройках
     return agent
 
 
@@ -73,6 +82,15 @@ def logout(request: Request, response: Response) -> dict:
 @app.get("/auth/me")
 def me(request: Request) -> dict:
     return {"user": require_user(request)}
+
+
+@app.post("/auth/phone")
+def update_phone(req: UpdatePhoneRequest, request: Request) -> dict:
+    """Сохраняет номер телефона для SMS-подтверждения платежей."""
+    user = require_user(request)
+    updated = app.state.auth.update_phone(int(user["id"]), req.phone)
+    log_event("phone_updated", user_id=user["id"])
+    return {"user": updated}
 
 
 @app.get("/chat/history")
@@ -204,11 +222,22 @@ def chat(req: ChatRequest, request: Request) -> ChatResponse:
 def confirm_action(req: ConfirmRequest, request: Request) -> ConfirmResponse:
     user = require_user(request)
     agent = user_agent(user)
-    res = agent.confirm(req.action_id, req.confirm)
+    res = agent.confirm(req.action_id, req.confirm, req.code)
     if res is not None:
         for session_id, history in agent.sessions.items():
             if session_id.startswith(f"user:{user['id']}:"):
                 app.state.auth.save_chat_history(user["id"], session_id, history)
+    if res is None:
+        raise HTTPException(404, "Действие не найдено")
+    return res
+
+
+@app.post("/confirm-action/resend", response_model=ConfirmResponse)
+def resend_sms(req: ResendSmsRequest, request: Request) -> ConfirmResponse:
+    """Повторно отправляет SMS-код для неподтверждённого платежа."""
+    user = require_user(request)
+    agent = user_agent(user)
+    res = agent.resend_code(req.action_id)
     if res is None:
         raise HTTPException(404, "Действие не найдено")
     return res

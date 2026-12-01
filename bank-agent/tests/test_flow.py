@@ -29,7 +29,8 @@ class FakeRouter:
 
 def make(script):
     s = Settings(_env_file=None, log_file="logs/test.jsonl")
-    return BankAgent(FakeRouter(script), MockBankRepository(), build_registry(), PendingStore(60), s)
+    return BankAgent(FakeRouter(script), MockBankRepository(), build_registry(), PendingStore(60), s,
+                     phone="+79001234567")
 
 
 def test_payment_requires_confirmation_then_executes():
@@ -38,8 +39,11 @@ def test_payment_requires_confirmation_then_executes():
     before = a.repo.get_account().balance
     r = a.handle_chat(ChatRequest(session_id="t", message="Подготовь платёж для ТехноСнаб на 50000"))
     assert r.status == "needs_confirmation" and r.pending_action
+    assert r.pending_action.sms_required and r.pending_action.phone_masked
     assert a.repo.get_account().balance == before  # деньги НЕ списаны
-    c = a.confirm(r.pending_action.action_id, True)
+    code = r.pending_action.sms_debug_code
+    assert code and len(code) == 6
+    c = a.confirm(r.pending_action.action_id, True, code)
     assert c.status == "confirmed" and a.repo.get_account().balance == before - 50000
     assert a.confirm(r.pending_action.action_id, True).status == "confirmed"  # повтор не списывает дважды
     assert a.repo.get_account().balance == before - 50000

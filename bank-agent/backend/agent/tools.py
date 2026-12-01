@@ -13,7 +13,10 @@ from backend.bank.models import BankError
 from backend.bank.matching import pick, rank
 from backend.bank.repository import BankRepository
 from backend.config import Settings
+from backend.logging_setup import log_event
+from backend.phone import normalize_phone
 from backend.schemas import PendingAction
+from backend.sms import SmsSendError, SmsService
 
 
 # ---------- схемы аргументов ----------
@@ -57,6 +60,8 @@ class ToolContext:
     settings: Settings
     pending: PendingStore
     session_id: str
+    sms: SmsService
+    phone: str = ""
 
 
 @dataclass
@@ -118,14 +123,36 @@ def check_funds(a: CheckFundsArgs, c: ToolContext) -> ToolResult:
 
 
 def prepare_payment(a: PreparePaymentArgs, c: ToolContext) -> ToolResult:
+    try:
+        phone = normalize_phone(c.phone)
+    except ValueError:
+        return ToolResult({"error": "PHONE_REQUIRED",
+                           "message": "Укажите номер телефона в настройках профиля — на него придёт SMS-код "
+                                      "подтверждения. Без телефона платёж провести нельзя."}, ok=False)
     amount = _dec(a.amount)
     if amount > Decimal(str(c.settings.max_payment_amount)):
         return ToolResult({"error": "LIMIT_EXCEEDED",
                            "message": f"Сумма превышает лимит {c.settings.max_payment_amount:,.0f} ₽."}, ok=False)
     draft = c.repo.create_payment_draft(a.counterparty_id, amount, a.purpose)  # BankError ловится выше
     action = c.pending.create(c.session_id, draft)
-    return ToolResult({"status": "awaiting_user_confirmation", "action_id": action.action_id,
-                       "note": "Платёж НЕ проведён. Ждём подтверждения пользователя."},
+    issued = c.pending.issue_sms_code(action.action_id, phone, debug=c.sms.expose_code)
+    if issued is None:
+        c.pending.cancel(action.action_id)
+        return ToolResult({"error": "SMS_CODE_NOT_ISSUED",
+                           "message": "Не удалось выдать SMS-код. Платёж не подготовлен."}, ok=False)
+    code, _ = issued
+    try:
+        delivery = c.sms.send_payment_code(phone, code, amount, draft.counterparty.name)
+    except SmsSendError as exc:
+        c.pending.cancel(action.action_id)
+        return ToolResult({"error": "SMS_SEND_FAILED",
+                           "message": f"Не удалось отправить SMS с кодом: {exc}. Платёж не подготовлен."},
+                          ok=False)
+    log_event("sms_sent", action_id=action.action_id, phone=delivery.phone_masked,
+              provider=delivery.provider)
+    return ToolResult({"status": "awaiting_sms_confirmation", "action_id": action.action_id,
+                       "phone_masked": delivery.phone_masked,
+                       "note": "Платёж НЕ проведён. Нужен код из SMS."},
                       terminal="confirmation", pending_action=action)
 
 
@@ -168,7 +195,7 @@ def build_registry() -> ToolRegistry:
         Tool("find_counterparty", "Найти контрагента по названию/ИНН. Обязателен перед подготовкой платежа.",
              FindCounterpartyArgs, find_counterparty),
         Tool("check_funds", "Проверить, хватает ли средств на сумму.", CheckFundsArgs, check_funds),
-        Tool("prepare_payment", "Подготовить черновик платежа (НЕ проводит его). После вызова ждём подтверждения.",
+        Tool("prepare_payment", "Подготовить черновик платежа и отправить SMS-код на номер пользователя (НЕ проводит его).",
              PreparePaymentArgs, prepare_payment),
         Tool("ask_clarification", "Задать пользователю уточняющий вопрос при нехватке данных или неоднозначности.",
              AskClarificationArgs, ask_clarification),

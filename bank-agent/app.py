@@ -71,14 +71,29 @@ if ss.pending:
         c2.metric("Сумма", f"{float(d['amount']):,.2f} ₽")
         c3.metric("Остаток после", f"{float(d['balance_after']):,.2f} ₽")
         st.write(f"**Назначение:** {d['purpose']}")
+        sms_required = ss.pending.get("sms_required", True)
+        sms_code = ""
+        if sms_required:
+            st.caption(f"SMS с кодом отправлен на {ss.pending.get('phone_masked') or 'ваш номер'}")
+            if ss.pending.get("sms_debug_code"):
+                st.info(f"Демо-режим: код {ss.pending['sms_debug_code']}")
+            sms_code = st.text_input("Код из SMS", max_chars=6, placeholder="6 цифр",
+                                     key=f"sms-{ss.pending['action_id']}")
         ok_col, no_col, _ = st.columns([1, 1, 4])
         for col, label, flag in ((ok_col, "✅ Подтвердить", True), (no_col, "❌ Отменить", False)):
             if col.button(label, key=f"{label}-{ss.pending['action_id']}"):
-                res = api("POST", "/confirm-action", json={"action_id": ss.pending["action_id"], "confirm": flag})
-                if res:
-                    ss.messages.append({"role": "assistant", "content": res["message"]})
-                    ss.pending = None
-                    st.rerun()
+                if flag and sms_required and not sms_code.strip():
+                    st.error("Введите код из SMS")
+                else:
+                    res = api("POST", "/confirm-action", json={
+                        "action_id": ss.pending["action_id"], "confirm": flag,
+                        "code": sms_code.strip() if flag else None,
+                    })
+                    if res:
+                        ss.messages.append({"role": "assistant", "content": res["message"]})
+                        if res["status"] in ("confirmed", "cancelled", "failed", "expired") or not flag:
+                            ss.pending = None
+                        st.rerun()
 
 # ---------------- ввод ----------------
 if prompt := st.chat_input("Напишите запрос…", disabled=bool(ss.pending)):

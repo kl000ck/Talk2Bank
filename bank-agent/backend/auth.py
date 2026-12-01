@@ -18,6 +18,8 @@ from pathlib import Path
 from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
+from backend.phone import normalize_phone
+
 DB_PATH = Path(__file__).resolve().parents[1] / "data" / "talk2bank.sqlite3"
 SESSION_COOKIE = "talk2bank_session"
 SESSION_TTL = timedelta(days=14)
@@ -28,6 +30,7 @@ USERNAME_RE = re.compile(r"^[a-zA-Zа-яА-ЯёЁ0-9_.-]{3,32}$")
 class RegisterRequest(BaseModel):
     email: str = Field(min_length=5, max_length=254)
     username: str = Field(min_length=3, max_length=32)
+    phone: str = Field(min_length=3, max_length=32)
     password: str = Field(min_length=8, max_length=128)
     password_confirmation: str = Field(min_length=8, max_length=128)
 
@@ -38,6 +41,14 @@ class RegisterRequest(BaseModel):
         if not USERNAME_RE.fullmatch(value):
             raise ValueError("Имя пользователя: 3–32 символа, только буквы, цифры, ., _ и -")
         return value
+
+    @field_validator("phone")
+    @classmethod
+    def valid_phone(cls, value: str) -> str:
+        try:
+            return normalize_phone(value)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
 
     @field_validator("email")
     @classmethod
@@ -51,6 +62,18 @@ class RegisterRequest(BaseModel):
     @classmethod
     def valid_confirmation(cls, value: str) -> str:
         return value
+
+
+class UpdatePhoneRequest(BaseModel):
+    phone: str = Field(min_length=3, max_length=32)
+
+    @field_validator("phone")
+    @classmethod
+    def valid_phone(cls, value: str) -> str:
+        try:
+            return normalize_phone(value)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
 
 
 class LoginRequest(BaseModel):
@@ -78,6 +101,7 @@ class AuthStore:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     email TEXT NOT NULL UNIQUE,
                     username TEXT NOT NULL UNIQUE,
+                    phone TEXT NOT NULL DEFAULT '',
                     password_hash TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
@@ -97,6 +121,10 @@ class AuthStore:
                 );
                 """
             )
+            # Миграция для баз, созданных до появления SMS-подтверждения.
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
+            if "phone" not in columns:
+                db.execute("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _now() -> datetime:
@@ -127,6 +155,7 @@ class AuthStore:
             "id": row["id"],
             "email": row["email"],
             "username": row["username"],
+            "phone": row["phone"] or "",
             "created_at": row["created_at"],
         }
 
@@ -139,8 +168,8 @@ class AuthStore:
         try:
             with self._connect() as db:
                 cursor = db.execute(
-                    "INSERT INTO users(email, username, password_hash, created_at) VALUES (?, ?, ?, ?)",
-                    (email, username, self._hash_password(request.password), now),
+                    "INSERT INTO users(email, username, phone, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (email, username, request.phone, self._hash_password(request.password), now),
                 )
                 row = db.execute("SELECT * FROM users WHERE id = ?", (cursor.lastrowid,)).fetchone()
                 return self.public_user(row)
@@ -193,6 +222,14 @@ class AuthStore:
         if token:
             with self._connect() as db:
                 db.execute("DELETE FROM sessions WHERE token_hash = ?", (self._token_hash(token),))
+
+    def update_phone(self, user_id: int, phone: str) -> dict:
+        with self._connect() as db:
+            cursor = db.execute("UPDATE users SET phone = ? WHERE id = ?", (phone, user_id))
+            if cursor.rowcount == 0:
+                raise HTTPException(404, "Пользователь не найден")
+            row = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        return self.public_user(row)
 
     def load_chat_history(self, user_id: int, session_id: str) -> list[dict]:
         with self._connect() as db:

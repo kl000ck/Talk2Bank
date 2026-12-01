@@ -1,5 +1,6 @@
 """Единая конфигурация приложения. Значения берутся из .env / переменных окружения."""
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -26,6 +27,20 @@ class Settings(BaseSettings):
     history_max_messages: int = 30
     max_payment_amount: float = 1_000_000.0
     pending_ttl_s: int = 600
+
+    # --- SMS-подтверждение платежей ---
+    # mock — код пишется в лог и (при SMS_DEBUG) возвращается в UI для демо.
+    # webhook — реальная отправка POST-запросом на SMS_WEBHOOK_URL.
+    sms_provider: Literal["mock", "webhook"] = "mock"
+    sms_debug: bool = True
+    sms_code_ttl_s: int = 300
+    sms_max_attempts: int = 3
+    sms_resend_cooldown_s: int = 60
+    sms_max_resends: int = 5
+    sms_webhook_url: str = ""
+    sms_webhook_token: str = ""
+    sms_sender: str = "Talk2Bank"
+    sms_timeout_s: float = 10.0
 
     # --- Логирование ---
     log_level: str = "INFO"

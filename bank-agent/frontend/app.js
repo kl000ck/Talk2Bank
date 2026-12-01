@@ -47,7 +47,19 @@ function populateUser(user) {
   const initials = name.split(/[ ._-]/).map((part) => part[0]).join('').slice(0, 2).toUpperCase();
   $('#profileName').textContent = name; $('#profileAvatar').textContent = initials; $('#topAvatar').textContent = initials;
   $('#profileRole').textContent = user.email; $('#settingsAccountEmail').textContent = `${user.email} · @${user.username}`;
+  const phone = user.phone || '';
+  $('#settingsPhoneLabel').textContent = phone || 'Не указан — без него платежи недоступны';
+  $('#settingsPhoneInput').value = phone;
   $('.welcome-row h1').innerHTML = `Добрый вечер, ${escapeHtml(name)} <span>✦</span>`;
+}
+async function savePhone() {
+  const input = $('#settingsPhoneInput'); const phone = input.value.trim();
+  if (!phone) { toast('Введите номер телефона'); input.focus(); return; }
+  try {
+    const result = await api('/auth/phone', { method: 'POST', body: JSON.stringify({ phone }) });
+    populateUser(result.user);
+    toast('Телефон сохранён — SMS-подтверждение включено', 'success');
+  } catch (error) { toast(error.message || 'Не удалось сохранить номер телефона'); }
 }
 async function checkAuth() {
   try { const result = await api('/auth/me'); populateUser(result.user); showAuth(false); await loadTestMode(); await loadDashboard(); await loadChatHistory(); }
@@ -195,24 +207,85 @@ async function loadChatHistory() {
 function showPending(pending) {
   if (state.pendingEl) state.pendingEl.remove(); // новый черновик заменяет старый
   state.pending = pending; const draft = pending.draft; const message = document.createElement('div'); message.className = 'chat-message assistant';
-  message.innerHTML = `<div class="message-avatar">✦</div><div><span class="message-time">только что</span><div class="pending-card"><strong>Платёж подготовлен</strong><dl><div><dt>Получатель</dt><dd>${escapeHtml(draft.counterparty.name)}</dd></div><div><dt>Сумма</dt><dd>${money(draft.amount)}</dd></div><div><dt>Назначение</dt><dd>${escapeHtml(draft.purpose)}</dd></div><div><dt>Остаток после</dt><dd>${money(draft.balance_after)}</dd></div></dl><div class="pending-actions"><button class="reject" data-confirm="false">Отменить</button><button class="approve" data-confirm="true">Подтвердить</button></div></div></div>`;
-  $('#chatMessages').append(message); state.pendingEl = message; message.querySelectorAll('[data-confirm]').forEach((button) => button.addEventListener('click', () => confirmPayment(button.dataset.confirm === 'true', message))); $('#chatMessages').scrollTop = $('#chatMessages').scrollHeight;
+  const sms = pending.sms_required ? `
+    <div class="sms-confirm">
+      <div class="sms-hint"><span>▣</span><span>Код из SMS отправлен на <b data-sms-phone>${escapeHtml(pending.phone_masked || state.user?.phone || 'ваш номер')}</b></span></div>
+      <div class="sms-demo" data-sms-demo ${pending.sms_debug_code ? '' : 'hidden'}>Демо-режим: код <b data-sms-demo-code>${escapeHtml(pending.sms_debug_code || '')}</b></div>
+      <input class="sms-input" data-sms-code inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6-значный код из SMS" />
+      <button type="button" class="resend-code" data-resend>Отправить код ещё раз</button>
+    </div>` : '';
+  message.innerHTML = `<div class="message-avatar">✦</div><div><span class="message-time">только что</span><div class="pending-card"><strong>Платёж подготовлен</strong><dl><div><dt>Получатель</dt><dd>${escapeHtml(draft.counterparty.name)}</dd></div><div><dt>Сумма</dt><dd>${money(draft.amount)}</dd></div><div><dt>Назначение</dt><dd>${escapeHtml(draft.purpose)}</dd></div><div><dt>Остаток после</dt><dd>${money(draft.balance_after)}</dd></div></dl>${sms}<div class="pending-actions"><button class="reject" data-confirm="false">Отменить</button><button class="approve" data-confirm="true">Подтвердить</button></div></div></div>`;
+  $('#chatMessages').append(message); state.pendingEl = message;
+  message.querySelectorAll('[data-confirm]').forEach((button) => button.addEventListener('click', () => confirmPayment(button.dataset.confirm === 'true', message)));
+  message.querySelector('[data-resend]')?.addEventListener('click', () => resendSms(message));
+  $('#chatMessages').scrollTop = $('#chatMessages').scrollHeight;
 }
 async function sendPrompt(prompt) {
   if (!prompt?.trim()) return; openAssistant(); appendMessage('user', prompt); $('#chatInput').value = '';
   const typing = document.createElement('div'); typing.className = 'chat-message assistant typing'; typing.innerHTML = '<div class="message-avatar">✦</div><div><p>Анализирую запрос <span class="dots">•••</span></p></div>'; $('#chatMessages').append(typing);
   try { const data = await api('/chat', { method: 'POST', body: JSON.stringify({ session_id: state.sessionId, message: prompt }) }); typing.remove(); appendMessage('assistant', data.message, data.steps);
-    if (data.resolved_action) { // «да/нет» напечатано в чате: карточка больше не нужна
-      if (state.pendingEl) state.pendingEl.remove(); state.pendingEl = null; state.pending = null;
-      toast(data.resolved_action.status === 'confirmed' ? 'Платёж успешно проведён' : 'Платёж отменён', data.resolved_action.status === 'confirmed' ? 'success' : '');
+    if (data.resolved_action) { // «нет» или SMS-код напечатаны в чате
+      const resolvedStatus = data.resolved_action.status;
+      if (['confirmed', 'cancelled', 'expired', 'failed'].includes(resolvedStatus)) {
+        if (state.pendingEl) state.pendingEl.remove(); state.pendingEl = null; state.pending = null;
+      }
+      if (resolvedStatus === 'confirmed') toast('Платёж успешно проведён', 'success');
+      else if (resolvedStatus === 'cancelled') toast('Платёж отменён');
+      else toast(data.resolved_action.message);
     }
     if (data.pending_action) showPending(data.pending_action); if (data.status === 'answer' || data.status === 'error') loadDashboard(); }
   catch (error) { typing.remove(); if (error.status === 401) { closeAssistant(); showAuth(true); } else appendMessage('assistant', error.message || 'Не удалось связаться с банковским сервисом.'); }
 }
 async function confirmPayment(confirm, element) {
   if (!state.pending) return;
-  try { const result = await api('/confirm-action', { method: 'POST', body: JSON.stringify({ action_id: state.pending.action_id, confirm }) }); element.innerHTML = `<div class="message-avatar">✦</div><div><span class="message-time">только что</span><p>${escapeHtml(result.message)}</p></div>`; state.pending = null; state.pendingEl = null; toast(confirm ? 'Платёж успешно проведён' : 'Платёж отменён', confirm ? 'success' : ''); loadDashboard(); }
-  catch (error) { toast(error.message || 'Не удалось подтвердить операцию'); }
+  const codeInput = element.querySelector('[data-sms-code]');
+  const code = codeInput ? codeInput.value.trim() : '';
+  if (confirm && state.pending.sms_required && !/^\d{6}$/.test(code)) {
+    toast('Введите 6-значный код из SMS');
+    codeInput?.focus();
+    return;
+  }
+  try {
+    const result = await api('/confirm-action', { method: 'POST', body: JSON.stringify({ action_id: state.pending.action_id, confirm, code: confirm ? code : null }) });
+    if (confirm && (result.status === 'invalid_code' || result.status === 'awaiting_sms')) {
+      toast(result.message);
+      if (codeInput) { codeInput.value = ''; codeInput.focus(); }
+      return;
+    }
+    if (confirm && result.status !== 'confirmed') {
+      toast(result.message);
+      if (['cancelled', 'expired', 'failed'].includes(result.status)) {
+        element.innerHTML = `<div class="message-avatar">✦</div><div><span class="message-time">только что</span><p>${escapeHtml(result.message)}</p></div>`;
+        state.pending = null; state.pendingEl = null;
+      }
+      return;
+    }
+    element.innerHTML = `<div class="message-avatar">✦</div><div><span class="message-time">только что</span><p>${escapeHtml(result.message)}</p></div>`;
+    state.pending = null; state.pendingEl = null;
+    toast(confirm ? 'Платёж успешно проведён' : 'Платёж отменён', confirm ? 'success' : '');
+    loadDashboard();
+  } catch (error) { toast(error.message || 'Не удалось подтвердить операцию'); }
+}
+async function resendSms(element) {
+  if (!state.pending) return;
+  const button = element.querySelector('[data-resend]');
+  if (button) button.disabled = true;
+  try {
+    const result = await api('/confirm-action/resend', { method: 'POST', body: JSON.stringify({ action_id: state.pending.action_id }) });
+    toast(result.message);
+    if (result.sms_debug_code) {
+      state.pending.sms_debug_code = result.sms_debug_code;
+      const demo = element.querySelector('[data-sms-demo]');
+      const code = element.querySelector('[data-sms-demo-code]');
+      if (demo) demo.hidden = false;
+      if (code) code.textContent = result.sms_debug_code;
+    }
+    if (result.phone_masked) {
+      const phone = element.querySelector('[data-sms-phone]');
+      if (phone) phone.textContent = result.phone_masked;
+    }
+  } catch (error) { toast(error.message || 'Не удалось отправить SMS повторно'); }
+  finally { if (button) button.disabled = false; }
 }
 function openSettings() { $('#settingsThemeText').textContent = document.body.classList.contains('dark') ? 'Светлая тема' : 'Тёмная тема'; $('#settingsModal').classList.add('open'); }
 function toggleTheme() { document.body.classList.toggle('dark'); localStorage.setItem('talk2bank-theme', document.body.classList.contains('dark') ? 'dark' : 'light'); $('#settingsThemeText').textContent = document.body.classList.contains('dark') ? 'Светлая тема' : 'Тёмная тема'; }
@@ -294,7 +367,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#loadMore').addEventListener('click', toggleAllTransactions);
   $$('.suggestions button, .chat-suggestions button').forEach((button) => button.addEventListener('click', () => sendPrompt(button.dataset.prompt))); $$('.filter-btn').forEach((button) => button.addEventListener('click', () => { $$('.filter-btn').forEach((item) => item.classList.remove('active')); button.classList.add('active'); state.filter = button.dataset.filter; state.showAllTransactions = false; renderTransactions(); }));
   $$('[data-scroll]').forEach((button) => button.addEventListener('click', () => document.getElementById(button.dataset.scroll)?.scrollIntoView({ behavior: 'smooth' })));
-  $$('[data-settings]').forEach((button) => button.addEventListener('click', (event) => { event.preventDefault(); openSettings(); })); $('#closeSettings')?.addEventListener('click', () => $('#settingsModal').classList.remove('open')); $('.settings-backdrop')?.addEventListener('click', () => $('#settingsModal').classList.remove('open')); $('#settingsTheme').addEventListener('click', toggleTheme); $('#testTopUpBtn')?.addEventListener('click', topUpTestBalance); $('#logoutBtn').addEventListener('click', logout);
+  $$('[data-settings]').forEach((button) => button.addEventListener('click', (event) => { event.preventDefault(); openSettings(); })); $('#closeSettings')?.addEventListener('click', () => $('#settingsModal').classList.remove('open')); $('.settings-backdrop')?.addEventListener('click', () => $('#settingsModal').classList.remove('open')); $('#settingsTheme').addEventListener('click', toggleTheme); $('#savePhoneBtn')?.addEventListener('click', savePhone); $('#testTopUpBtn')?.addEventListener('click', topUpTestBalance); $('#logoutBtn').addEventListener('click', logout);
   $('#analyticsPeriod').addEventListener('change', async (event) => { try { renderAnalytics(await api(`/analytics?days=${event.target.value}`)); } catch { toast('Не удалось обновить аналитику'); } });
   $('#openActivityLog').addEventListener('click', openActivityLog); $('#closeActivityLog').addEventListener('click', () => $('#activityModal').classList.remove('open')); $('.activity-backdrop').addEventListener('click', () => $('#activityModal').classList.remove('open'));
   $$('.log-filter').forEach((button) => button.addEventListener('click', () => { $$('.log-filter').forEach((item) => item.classList.remove('active')); button.classList.add('active'); renderEventLog(button.dataset.logFilter); }));
