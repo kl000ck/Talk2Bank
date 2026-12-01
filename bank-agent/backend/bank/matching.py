@@ -1,4 +1,4 @@
-"""Нормализация и нечёткий поиск контрагентов: падежи («ромашке»), опечатки, юр. формы (ООО/ИП)."""
+"""Нормализация и нечёткий поиск контрагентов: падежи («альфе»), опечатки, юр. формы (ООО/ИП)."""
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -17,7 +17,7 @@ def tokens(s: str) -> list[str]:
 
 
 def stem(t: str) -> str:
-    """Грубое отсечение падежного окончания: ромашке/ромашку/ромашкой -> ромаш(к)."""
+    """Грубое отсечение падежного окончания: альфе/альфу/альфой -> альф."""
     if len(t) >= 7:
         return t[:-2]
     if len(t) >= 5:
@@ -38,7 +38,7 @@ def tok_match(q: str, n: str) -> bool:
 
 def rank(query: str, items: Sequence[Any]) -> list[tuple[int, Any]]:
     """Возвращает [(extras, item)] по возрастанию extras. extras = сколько «лишних» слов в названии
-    (у «Ромашка» 0, у «Ромашка-Опт» 1) — точное совпадение побеждает частичное."""
+    (у «Альфа» 0, у «Альфа-Опт» 1) — точное совпадение побеждает частичное."""
     q = query.strip()
     if re.fullmatch(r"\d{10,12}", q):
         return [(0, i) for i in items if getattr(i, "inn", None) == q]

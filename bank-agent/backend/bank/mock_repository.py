@@ -1,58 +1,43 @@
-"""Mock-реализация банка с данными вымышленного ИП. Даты — относительно сегодняшнего дня."""
-import re
+"""In-memory банк для тестов и демо, заполненный реальными данными VADAROD.
+
+Данные берутся из ``backend/bank/data/hakaton_2026.json``: клиент, его счета,
+контрагенты и исполненные платёжные документы. Класс не используется в
+production-пути FastAPI (там ``UserBankRepository``), но позволяет прогонять
+агентские сценарии без SQLite.
+"""
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
+from backend.bank.dataset import categorize, get_dataset
+from backend.bank.matching import norm, rank
 from backend.bank.models import (Account, BankError, Counterparty,
                                  PaymentDraft, PaymentResult, Transaction)
-from backend.bank.matching import norm, rank
 from backend.bank.repository import BankRepository
 
 D = Decimal
 
 
-def _norm(s: str) -> str:
-    s = re.sub(r"[«»\"'.,]", " ", s.lower())
-    s = re.sub(r"\b(ооо|ип|ао|пао)\b", " ", s)
-    return re.sub(r"\s+", " ", s).strip()
-
-
 class MockBankRepository(BankRepository):
-    def __init__(self, outage: bool = False):
+    def __init__(self, outage: bool = False, client_id: int | None = None):
         self.outage = outage  # имитация недоступности банка (для демо обработки ошибок)
-        self._account = Account(account_id="acc_main", owner="ИП Петров Сергей Иванович",
-                                number="40802810000000000001", balance=D("385200.50"))
-        self._counterparties = [
-            Counterparty(counterparty_id="cp_001", name="ООО «Ромашка»", inn="7701000001",
-                         account_number="40702810100000000011", bik="044525225", category="supplier"),
-            Counterparty(counterparty_id="cp_002", name="ООО «Ромашка-Опт»", inn="7701000002",
-                         account_number="40702810100000000012", bik="044525225", category="supplier"),
-            Counterparty(counterparty_id="cp_003", name="ИП Иванов Алексей Андреевич", inn="770100000003",
-                         account_number="40802810200000000013", bik="044525225", category="rent"),
-            Counterparty(counterparty_id="cp_004", name="ООО «ТехноСнаб»", inn="7701000004",
-                         account_number="40702810300000000014", bik="044525225", category="supplier"),
-            Counterparty(counterparty_id="cp_005", name="ФНС России (налоги)", inn="7707329152",
-                         account_number="03100643000000018500", bik="014501001", category="tax"),
-        ]
-        today = date.today()
-        rows = [  # (дней назад, сумма, cp_id, назначение, категория)
-            (2, D("120000"), "cp_004", "Оплата по договору поставки №12", "income"),
-            (5, D("-45000"), "cp_001", "Оплата по счёту №77 за материалы", "supplier"),
-            (9, D("-60000"), "cp_003", "Аренда офиса за месяц", "rent"),
-            (14, D("-15500"), "cp_002", "Оплата по счёту №31 за упаковку", "supplier"),
-            (20, D("-22000"), "cp_005", "УСН, авансовый платёж", "tax"),
-            (27, D("98000"), "cp_004", "Оплата по договору поставки №11", "income"),
-            (35, D("-45000"), "cp_001", "Оплата по счёту №64 за материалы", "supplier"),
-            (39, D("-60000"), "cp_003", "Аренда офиса за месяц", "rent"),
-            (48, D("150000"), "cp_004", "Оплата по договору поставки №10", "income"),
-        ]
-        cps = {c.counterparty_id: c for c in self._counterparties}
-        self._transactions = [
-            Transaction(tx_id=f"tx_{i:03d}", date=today - timedelta(days=d), amount=a,
-                        counterparty_id=cp, counterparty_name=cps[cp].name, purpose=p, category=cat)
-            for i, (d, a, cp, p, cat) in enumerate(rows, 1)
-        ]
+        dataset = get_dataset()
+        self.client_id = client_id or dataset.demo_client_ids[0]
+        self.profile = dataset.profile(self.client_id)
+        seed = self.profile.primary_account
+        self._account = Account(
+            account_id=f"acc_{self.profile.client_id}",
+            owner=self.profile.name,
+            number=seed.number,
+            currency=dataset.currency,
+            balance=seed.balance,
+            client_id=str(self.profile.client_id),
+            client_unp=self.profile.unp,
+            bank_name=dataset.bank_name,
+            bic=dataset.bic,
+        )
+        self._counterparties = dataset.counterparties_for(self.profile)
+        self._transactions = list(self.profile.transactions)
         self._executed: dict[str, PaymentResult] = {}  # idempotency_key -> результат
 
     def _check_available(self) -> None:
@@ -79,7 +64,7 @@ class MockBankRepository(BankRepository):
             if max_amount is not None and abs(t.amount) > max_amount: continue
             if text_query and norm(text_query) not in norm(t.purpose): continue
             res.append(t)
-        return sorted(res, key=lambda t: t.date, reverse=True)
+        return sorted(res, key=lambda t: (t.date, t.tx_id), reverse=True)
 
     def find_counterparties(self, query: str) -> list[Counterparty]:
         self._check_available()
@@ -100,7 +85,8 @@ class MockBankRepository(BankRepository):
             raise BankError("INSUFFICIENT_FUNDS", f"Недостаточно средств: нужно {amount}, доступно {bal}.")
         return PaymentDraft(draft_id=f"drf_{uuid.uuid4().hex[:8]}", idempotency_key=uuid.uuid4().hex,
                             from_account_id=self._account.account_id, counterparty=cp, amount=amount,
-                            purpose=purpose, balance_before=bal, balance_after=bal - amount,
+                            currency=self._account.currency, purpose=purpose,
+                            balance_before=bal, balance_after=bal - amount,
                             created_at=datetime.now(timezone.utc))
 
     def execute_payment(self, draft: PaymentDraft) -> PaymentResult:
@@ -114,7 +100,7 @@ class MockBankRepository(BankRepository):
         self._transactions.append(Transaction(
             tx_id=f"tx_{uuid.uuid4().hex[:6]}", date=now.date(), amount=-draft.amount,
             counterparty_id=draft.counterparty.counterparty_id, counterparty_name=draft.counterparty.name,
-            purpose=draft.purpose, category=draft.counterparty.category))
+            purpose=draft.purpose, category=categorize(draft.purpose)))
         result = PaymentResult(payment_id=f"pay_{uuid.uuid4().hex[:8]}", status="executed", executed_at=now,
                                amount=draft.amount, counterparty_name=draft.counterparty.name,
                                balance_after=self._account.balance)

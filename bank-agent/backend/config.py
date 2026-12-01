@@ -20,10 +20,15 @@ class Settings(BaseSettings):
     local_base_url: str = "http://localhost:11434/v1"
     local_api_key: str = "ollama"
     local_model: str = "qwen2.5:7b-instruct"
-    local_timeout_s: float = 60.0
+    local_timeout_s: float = 120.0
+    # external_first — сначала внешняя, local_first — сразу локальная.
+    model_priority: Literal["external_first", "local_first"] = "external_first"
 
     # --- Агент / политики ---
     agent_max_steps: int = 8
+    # Восстанавливать псевдо-вызовы локальной модели (getBalance(), JSON и т.п.).
+    tool_call_repair: bool = True
+    tool_call_repair_max: int = 2
     history_max_messages: int = 30
     max_payment_amount: float = 1_000_000.0
     pending_ttl_s: int = 600

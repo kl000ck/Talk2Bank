@@ -1,32 +1,41 @@
-"""Персистентный mock-банк, изолированный по user_id.
+"""Персистентный банк, изолированный по user_id.
 
-Контрагенты остаются общим справочником демо-банка, но счёт, баланс,
-операции и идемпотентность платежей принадлежат конкретному пользователю.
-Новый пользователь всегда начинает с пустого счёта и нулевого баланса.
+Каждый пользователь закрепляется за одним из демо-клиентов VADAROD. При первом
+обращении счёт, реальный остаток, контрагенты и исполненные платёжные документы
+клиента загружаются в SQLite. Дальнейшие платежи и тестовые пополнения
+сохраняются поверх этого снимка.
+
+Старые базы с вымышленным счётом автоматически пересоздаются: у строки нет
+``profile_id``, поэтому она считается устаревшей.
 """
 from __future__ import annotations
 
-import json
-import re
 import sqlite3
 import uuid
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
+from backend.bank.dataset import CURRENCY, categorize, get_dataset
 from backend.bank.matching import norm, rank
-from backend.bank.mock_repository import MockBankRepository
 from backend.bank.models import Account, BankError, Counterparty, PaymentDraft, PaymentResult, Transaction
 from backend.bank.repository import BankRepository
 
 
 class UserBankRepository(BankRepository):
-    def __init__(self, user_id: int, owner: str, db_path: Path, outage: bool = False):
+    def __init__(self, user_id: int, owner: str, db_path: Path, outage: bool = False,
+                 client_id: int | None = None):
         self.user_id = user_id
-        self.owner = owner
         self.db_path = db_path
         self.outage = outage
-        self._directory = MockBankRepository(outage=False)._counterparties
+        self.dataset = get_dataset()
+        self.profile = (self.dataset.profile(client_id) if client_id is not None
+                        else self.dataset.demo_profile_for_user(user_id))
+        self.client_id = self.profile.client_id
+        # owner (username) оставлен в сигнатуре для совместимости; владелец счёта — реальный клиент банка.
+        self._owner = owner
+        self._counterparties = self.dataset.counterparties_for(self.profile)
+        self._counterparties_by_id = {item.counterparty_id: item for item in self._counterparties}
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
@@ -40,10 +49,15 @@ class UserBankRepository(BankRepository):
                 """
                 CREATE TABLE IF NOT EXISTS bank_accounts (
                     user_id INTEGER PRIMARY KEY,
+                    profile_id TEXT NOT NULL DEFAULT '',
                     account_id TEXT NOT NULL,
                     owner TEXT NOT NULL,
                     number TEXT NOT NULL,
-                    balance TEXT NOT NULL DEFAULT '0'
+                    currency TEXT NOT NULL DEFAULT 'BYN',
+                    balance TEXT NOT NULL DEFAULT '0',
+                    bank_name TEXT NOT NULL DEFAULT '',
+                    bic TEXT NOT NULL DEFAULT '',
+                    client_unp TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS bank_transactions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -65,11 +79,54 @@ class UserBankRepository(BankRepository):
                 );
                 """
             )
-            db.execute(
-                """INSERT OR IGNORE INTO bank_accounts(user_id, account_id, owner, number, balance)
-                   VALUES (?, ?, ?, ?, '0')""",
-                (self.user_id, f"acc_{self.user_id}", self.owner, f"408028100000000{self.user_id:05d}"),
-            )
+            # Миграция старых баз: добавляем колонки, появившиеся вместе с реальными данными.
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(bank_accounts)")}
+            for name, ddl in {
+                "profile_id": "TEXT NOT NULL DEFAULT ''",
+                "currency": "TEXT NOT NULL DEFAULT 'BYN'",
+                "bank_name": "TEXT NOT NULL DEFAULT ''",
+                "bic": "TEXT NOT NULL DEFAULT ''",
+                "client_unp": "TEXT NOT NULL DEFAULT ''",
+            }.items():
+                if name not in columns:
+                    db.execute(f"ALTER TABLE bank_accounts ADD COLUMN {name} {ddl}")
+
+            row = db.execute("SELECT * FROM bank_accounts WHERE user_id = ?", (self.user_id,)).fetchone()
+            if row is None or row["profile_id"] != str(self.client_id):
+                self._seed(db)
+            else:
+                # Снимок данных мог обновиться — синхронизируем реквизиты, не трогая баланс.
+                seed = self.profile.primary_account
+                db.execute(
+                    """UPDATE bank_accounts
+                       SET account_id = ?, owner = ?, number = ?, currency = ?, bank_name = ?,
+                           bic = ?, client_unp = ?
+                       WHERE user_id = ?""",
+                    (f"acc_{self.client_id}", self.profile.name, seed.number, self.dataset.currency,
+                     self.dataset.bank_name, self.dataset.bic, self.profile.unp, self.user_id),
+                )
+
+    def _seed(self, db: sqlite3.Connection) -> None:
+        """Загружает счёт, баланс и историю реального клиента."""
+        seed = self.profile.primary_account
+        db.execute("DELETE FROM bank_transactions WHERE user_id = ?", (self.user_id,))
+        db.execute("DELETE FROM bank_payments WHERE user_id = ?", (self.user_id,))
+        db.execute("DELETE FROM bank_accounts WHERE user_id = ?", (self.user_id,))
+        db.execute(
+            """INSERT INTO bank_accounts(user_id, profile_id, account_id, owner, number, currency,
+                                         balance, bank_name, bic, client_unp)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (self.user_id, str(self.client_id), f"acc_{self.client_id}", self.profile.name,
+             seed.number, self.dataset.currency, str(seed.balance), self.dataset.bank_name,
+             self.dataset.bic, self.profile.unp),
+        )
+        db.executemany(
+            """INSERT OR IGNORE INTO bank_transactions(user_id, tx_id, tx_date, amount, counterparty_id,
+                                                       counterparty_name, purpose, category)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            [(self.user_id, tx.tx_id, tx.date.isoformat(), str(tx.amount), tx.counterparty_id,
+              tx.counterparty_name, tx.purpose, tx.category) for tx in self.profile.transactions],
+        )
 
     def _check_available(self) -> None:
         if self.outage:
@@ -79,7 +136,12 @@ class UserBankRepository(BankRepository):
         self._check_available()
         with self._connect() as db:
             row = db.execute("SELECT * FROM bank_accounts WHERE user_id = ?", (self.user_id,)).fetchone()
-        return Account(account_id=row["account_id"], owner=row["owner"], number=row["number"], balance=Decimal(row["balance"] or "0"))
+        return Account(
+            account_id=row["account_id"], owner=row["owner"], number=row["number"],
+            currency=row["currency"] or CURRENCY, balance=Decimal(row["balance"] or "0"),
+            client_id=row["profile_id"] or None, client_unp=row["client_unp"] or None,
+            bank_name=row["bank_name"] or None, bic=row["bic"] or None,
+        )
 
     @staticmethod
     def _transaction(row: sqlite3.Row) -> Transaction:
@@ -93,7 +155,7 @@ class UserBankRepository(BankRepository):
         with self._connect() as db:
             rows = db.execute("SELECT * FROM bank_transactions WHERE user_id = ? ORDER BY tx_date DESC, id DESC", (self.user_id,)).fetchall()
         result = []
-        cp_ids = ({c.counterparty_id for _, c in rank(counterparty_query, self._directory)}
+        cp_ids = ({c.counterparty_id for _, c in rank(counterparty_query, self._counterparties)}
                   if counterparty_query else None)
         for row in rows:
             transaction = self._transaction(row)
@@ -111,24 +173,25 @@ class UserBankRepository(BankRepository):
     def find_counterparties(self, query: str) -> list[Counterparty]:
         self._check_available()
         """Нечёткий поиск (падежи, опечатки, ООО/ИП), результат отсортирован по точности."""
-        return [counterparty for _, counterparty in rank(query, self._directory)]
+        return [counterparty for _, counterparty in rank(query, self._counterparties)]
 
     def get_counterparty(self, counterparty_id: str) -> Counterparty | None:
         self._check_available()
-        return next((counterparty for counterparty in self._directory if counterparty.counterparty_id == counterparty_id), None)
+        return self._counterparties_by_id.get(counterparty_id)
 
     def create_payment_draft(self, counterparty_id: str, amount: Decimal, purpose: str) -> PaymentDraft:
         self._check_available()
         counterparty = self.get_counterparty(counterparty_id)
         if counterparty is None:
             raise BankError("COUNTERPARTY_NOT_FOUND", f"Контрагент {counterparty_id} не найден.")
-        balance = self.get_account().balance
+        account = self.get_account()
+        balance = account.balance
         if amount > balance:
             raise BankError("INSUFFICIENT_FUNDS", f"Недостаточно средств: нужно {amount}, доступно {balance}.")
         return PaymentDraft(draft_id=f"drf_{uuid.uuid4().hex[:8]}", idempotency_key=uuid.uuid4().hex,
-                            from_account_id=f"acc_{self.user_id}", counterparty=counterparty, amount=amount,
-                            purpose=purpose, balance_before=balance, balance_after=balance - amount,
-                            created_at=datetime.now(timezone.utc))
+                            from_account_id=account.account_id, counterparty=counterparty, amount=amount,
+                            currency=account.currency, purpose=purpose, balance_before=balance,
+                            balance_after=balance - amount, created_at=datetime.now(timezone.utc))
 
     def execute_payment(self, draft: PaymentDraft) -> PaymentResult:
         self._check_available()
@@ -149,7 +212,8 @@ class UserBankRepository(BankRepository):
             db.execute("""INSERT INTO bank_transactions(user_id, tx_id, tx_date, amount, counterparty_id, counterparty_name, purpose, category)
                          VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                        (self.user_id, f"tx_{uuid.uuid4().hex[:8]}", now.date().isoformat(), str(-draft.amount),
-                        draft.counterparty.counterparty_id, draft.counterparty.name, draft.purpose, draft.counterparty.category))
+                        draft.counterparty.counterparty_id, draft.counterparty.name, draft.purpose,
+                        categorize(draft.purpose)))
             db.execute("INSERT INTO bank_payments(user_id, idempotency_key, result_json) VALUES (?, ?, ?)",
                        (self.user_id, draft.idempotency_key, result.model_dump_json()))
             return result

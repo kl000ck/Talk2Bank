@@ -38,9 +38,9 @@ with st.sidebar:
         logs = api("GET", "/logs", params={"limit": 40, **({"session_id": ss.sid} if only_me else {})})
         st.json(logs or [], expanded=False)
 
-st.title("🏦 AI-агент для управления бизнес-банком ИП")
-st.caption("Примеры: «Покажи баланс» · «Платежи ООО Ромашка за последние 2 месяца» · "
-           "«Оплати Ромашке 50 000 за материалы» · «Сколько ушло на аренду?»")
+st.title("🏦 AI-агент для управления бизнес-банком")
+st.caption("Примеры: «Покажи баланс» · «Платежи ООО Альфа за последние 2 месяца» · "
+           "«Оплати Альфе 1 250 BYN за товары» · «Сколько ушло на логистику?»")
 
 
 def render(m: dict) -> None:
@@ -68,8 +68,8 @@ if ss.pending:
         st.subheader("Подтверждение платежа")
         c1, c2, c3 = st.columns(3)
         c1.metric("Получатель", d["counterparty"]["name"])
-        c2.metric("Сумма", f"{float(d['amount']):,.2f} ₽")
-        c3.metric("Остаток после", f"{float(d['balance_after']):,.2f} ₽")
+        c2.metric("Сумма", f"{float(d['amount']):,.2f} BYN")
+        c3.metric("Остаток после", f"{float(d['balance_after']):,.2f} BYN")
         st.write(f"**Назначение:** {d['purpose']}")
         sms_required = ss.pending.get("sms_required", True)
         sms_code = ""

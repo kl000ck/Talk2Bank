@@ -9,6 +9,7 @@ from typing import Any, Callable, Literal
 from pydantic import BaseModel, Field
 
 from backend.agent.pending import PendingStore
+from backend.agent.tool_names import normalize_tool_args, normalize_tool_name
 from backend.bank.models import BankError
 from backend.bank.matching import pick, rank
 from backend.bank.repository import BankRepository
@@ -35,16 +36,16 @@ class SearchTransactionsArgs(BaseModel):
 
 
 class FindCounterpartyArgs(BaseModel):
-    query: str = Field(description="Название или ИНН контрагента в любой форме: «ромашке», «ООО Ромашка»")
+    query: str = Field(description="Название или УНП/ИНН контрагента в любой форме: «альфе», «ООО Альфа»")
 
 
 class CheckFundsArgs(BaseModel):
-    amount: float = Field(gt=0, description="Сумма в рублях")
+    amount: float = Field(gt=0, description="Сумма в белорусских рублях (BYN)")
 
 
 class PreparePaymentArgs(BaseModel):
     counterparty_id: str = Field(description="ID из find_counterparty")
-    amount: float = Field(gt=0, description="Сумма в рублях")
+    amount: float = Field(gt=0, description="Сумма в белорусских рублях (BYN)")
     purpose: str = Field(min_length=3, description="Назначение платежа")
 
 
@@ -105,7 +106,7 @@ def search_transactions(a: SearchTransactionsArgs, c: ToolContext) -> ToolResult
 
 
 def find_counterparty(a: FindCounterpartyArgs, c: ToolContext) -> ToolResult:
-    """best — однозначный победитель (точное название бьёт частичное: «Ромашка» > «Ромашка-Опт»);
+    """best — однозначный победитель (точное название бьёт частичное: «Альфа» > «Альфа-Опт»);
     ambiguous=true — несколько равноценных, нужен ОДИН вопрос пользователю."""
     found = c.repo.find_counterparties(a.query)
     p = pick(rank(a.query, found))
@@ -132,7 +133,7 @@ def prepare_payment(a: PreparePaymentArgs, c: ToolContext) -> ToolResult:
     amount = _dec(a.amount)
     if amount > Decimal(str(c.settings.max_payment_amount)):
         return ToolResult({"error": "LIMIT_EXCEEDED",
-                           "message": f"Сумма превышает лимит {c.settings.max_payment_amount:,.0f} ₽."}, ok=False)
+                           "message": f"Сумма превышает лимит {c.settings.max_payment_amount:,.0f} BYN."}, ok=False)
     draft = c.repo.create_payment_draft(a.counterparty_id, amount, a.purpose)  # BankError ловится выше
     action = c.pending.create(c.session_id, draft)
     issued = c.pending.issue_sms_code(action.action_id, phone, debug=c.sms.expose_code)
@@ -171,13 +172,23 @@ class ToolRegistry:
     def schemas(self) -> list[dict]:
         return [t.schema() for t in self._tools.values()]
 
+    def names(self) -> set[str]:
+        return set(self._tools)
+
+    def resolve(self, name: str) -> str | None:
+        """Каноническое имя по алиасу локальной модели (`getBalance` → `get_balance`)."""
+        canonical = normalize_tool_name(name)
+        return canonical if canonical in self._tools else None
+
     def execute(self, name: str, raw_args: dict, ctx: ToolContext) -> ToolResult:
         """Никогда не бросает исключений наружу: ошибки возвращаются модели как результат."""
-        tool = self._tools.get(name)
+        resolved = self.resolve(name)
+        tool = self._tools.get(resolved or name)
         if tool is None:
             return ToolResult({"error": "UNKNOWN_TOOL", "message": f"Инструмента {name} нет."}, ok=False)
         try:
-            return tool.handler(tool.args_model.model_validate(raw_args), ctx)
+            args = normalize_tool_args(resolved or name, raw_args)
+            return tool.handler(tool.args_model.model_validate(args), ctx)
         except BankError as e:
             return ToolResult({"error": e.code, "message": e.message}, ok=False)
         except ValueError as e:  # включая pydantic.ValidationError
@@ -189,10 +200,10 @@ class ToolRegistry:
 def build_registry() -> ToolRegistry:
     r = ToolRegistry()
     for t in (
-        Tool("get_balance", "Текущий баланс и реквизиты счёта ИП.", NoArgs, get_balance),
+        Tool("get_balance", "Текущий баланс и реквизиты счёта клиента.", NoArgs, get_balance),
         Tool("search_transactions", "Поиск операций по периоду, контрагенту, сумме, направлению; даёт итоги.",
              SearchTransactionsArgs, search_transactions),
-        Tool("find_counterparty", "Найти контрагента по названию/ИНН. Обязателен перед подготовкой платежа.",
+        Tool("find_counterparty", "Найти контрагента по названию/УНП. Обязателен перед подготовкой платежа.",
              FindCounterpartyArgs, find_counterparty),
         Tool("check_funds", "Проверить, хватает ли средств на сумму.", CheckFundsArgs, check_funds),
         Tool("prepare_payment", "Подготовить черновик платежа и отправить SMS-код на номер пользователя (НЕ проводит его).",

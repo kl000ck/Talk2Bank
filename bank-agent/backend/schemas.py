@@ -29,7 +29,7 @@ class PendingAction(BaseModel):
     created_at: datetime
     status: Literal["awaiting_sms", "pending", "confirmed", "cancelled", "expired", "failed"] = "awaiting_sms"
     sms_required: bool = True
-    phone_masked: str | None = None              # +79 ••• •••-45-67
+    phone_masked: str | None = None              # +37 ••• •••-45-67
     phone: str = Field(default="", exclude=True, repr=False)  # только внутри сервера, в API не попадает
     sms_sent_at: datetime | None = None
     sms_debug_code: str | None = None            # только mock + SMS_DEBUG=true

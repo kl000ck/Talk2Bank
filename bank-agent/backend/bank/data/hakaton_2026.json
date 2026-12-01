@@ -1,0 +1,914 @@
+{
+  "source": "Хакатон VADAROD 2026 — предоставленные данные АБС",
+  "currency": "BYN",
+  "currency_code": "933",
+  "bank": {
+    "name": "ОАО 'СБЕР БАНК' Г.МИНСК",
+    "bic": "BPSBBY2X"
+  },
+  "demo_client_ids": [
+    2000000020,
+    2000000021,
+    2000000030,
+    2000000031,
+    2000000032,
+    2000000022
+  ],
+  "clients": [
+    {
+      "id": 2000000020,
+      "name": "Индивидуальный предприниматель Васин Александр Сергеевич",
+      "unp": "791006979",
+      "type": "ИП",
+      "address": "Минская ул. 3",
+      "chief_name": "Васин Анатолий Константинович",
+      "chief_phone": "375331214152",
+      "accounts": [
+        {
+          "number": "BY02BPSB30121962750139330010",
+          "balance": "24950"
+        },
+        {
+          "number": "BY03BPSB30121692710539330020",
+          "balance": "19830"
+        }
+      ],
+      "counterparty_ids": [
+        "CP-001",
+        "CP-002",
+        "CP-003"
+      ]
+    },
+    {
+      "id": 2000000021,
+      "name": "Индивидуальный предприниматель Петров Петр Сергеевич",
+      "unp": "942116671",
+      "type": "ИП",
+      "address": "Могилевская ул. 6",
+      "chief_name": "Петров Петр Сергеевич",
+      "chief_phone": "375332111425",
+      "accounts": [
+        {
+          "number": "BY02BPSB30121962750139330011",
+          "balance": "36750"
+        }
+      ],
+      "counterparty_ids": [
+        "CP-004",
+        "CP-005"
+      ]
+    },
+    {
+      "id": 2000000022,
+      "name": "Индивидуальный предприниматель Белый Александр Александрович",
+      "unp": "915081561",
+      "type": "ИП",
+      "address": "Лесная ул. 41",
+      "chief_name": "Белый Александр Александрович",
+      "chief_phone": "375332111425",
+      "accounts": [
+        {
+          "number": "BY66BPSB30121962750139330012",
+          "balance": "18"
+        }
+      ],
+      "counterparty_ids": [
+        "CP-006"
+      ]
+    },
+    {
+      "id": 2000000023,
+      "name": "Индивидуальный предприниматель Хмурый Виктор Александрович",
+      "unp": "915054588",
+      "type": "ИП",
+      "address": "Машерова ул. 17",
+      "chief_name": "Хмурый Виктор Александрович",
+      "chief_phone": "375332111425",
+      "accounts": [
+        {
+          "number": "BY65BPSB30121926726139330221",
+          "balance": "11040"
+        }
+      ],
+      "counterparty_ids": []
+    },
+    {
+      "id": 2000000024,
+      "name": "Индивидуальный предприниматель Краснов Семен Иванович",
+      "unp": "922117914",
+      "type": "ИП",
+      "address": "Мельникайте ул. 16",
+      "chief_name": "Краснов Семен Иванович",
+      "chief_phone": "375332111425",
+      "accounts": [],
+      "counterparty_ids": []
+    },
+    {
+      "id": 2000000030,
+      "name": "ОАО НЕФТЕХИМ",
+      "unp": "776504749",
+      "type": "ЮЛ",
+      "address": "Лосиная ул. 22",
+      "chief_name": "Ситник Дмитрий Олегович",
+      "chief_phone": "375291712412",
+      "accounts": [
+        {
+          "number": "BY12BPSB30121962750139330014",
+          "balance": "118450"
+        },
+        {
+          "number": "BY97BPSB30121692710539330022",
+          "balance": "85207"
+        },
+        {
+          "number": "BY02BPSB30121862741144130010",
+          "balance": "49800"
+        },
+        {
+          "number": "BY03BPSB30121629701539330021",
+          "balance": "178500"
+        }
+      ],
+      "counterparty_ids": [
+        "CP-007",
+        "CP-008",
+        "CP-009",
+        "CP-010"
+      ]
+    },
+    {
+      "id": 2000000031,
+      "name": "ОАО МотоДеталь",
+      "unp": "756118861",
+      "type": "ЮЛ",
+      "address": "Пешеходная ул. 12",
+      "chief_name": "Ковалевич Степан Антонович",
+      "chief_phone": "375293114153",
+      "accounts": [
+        {
+          "number": "BY02BPSB30121961417139450010",
+          "balance": "85642"
+        },
+        {
+          "number": "BY03BPSB30121626386539330020",
+          "balance": "62452"
+        },
+        {
+          "number": "BY02BPSB30121862114563130010",
+          "balance": "55200"
+        }
+      ],
+      "counterparty_ids": [
+        "CP-011",
+        "CP-012",
+        "CP-013"
+      ]
+    },
+    {
+      "id": 2000000032,
+      "name": "РУП Минскэнерго",
+      "unp": "873087569",
+      "type": "ЮЛ",
+      "address": "Мирная ул. 11",
+      "chief_name": "Квасневский Александр Витольдович",
+      "chief_phone": "375291341425",
+      "accounts": [
+        {
+          "number": "BY02BPSB30121962223439330121",
+          "balance": "110"
+        },
+        {
+          "number": "BY02BPSB30121865434563352010",
+          "balance": "95"
+        }
+      ],
+      "counterparty_ids": [
+        "CP-014",
+        "CP-015"
+      ]
+    },
+    {
+      "id": 2000000033,
+      "name": "ОАО Пожснаб",
+      "unp": "615557531",
+      "type": "ЮЛ",
+      "address": "Полевая ул. 11",
+      "chief_name": "Хмурый Виктор Александрович",
+      "chief_phone": "375292211245",
+      "accounts": [
+        {
+          "number": "BY02BPSB30121962763239336521",
+          "balance": "16750"
+        }
+      ],
+      "counterparty_ids": []
+    },
+    {
+      "id": 2000000034,
+      "name": "ОАО БМЗ",
+      "unp": "925417324",
+      "type": "ЮЛ",
+      "address": "Скорины ул. 16",
+      "chief_name": "Краснов Семен Иванович",
+      "chief_phone": "375292122431",
+      "accounts": [],
+      "counterparty_ids": []
+    }
+  ],
+  "counterparties": [
+    {
+      "id": "CP-001",
+      "name": "ООО Альфа",
+      "unp": "200000101",
+      "account": "BY02BPSB30121962750139330000",
+      "account_numbers": [
+        "BY02BPSB30121962750139330000"
+      ],
+      "bank": "ОАО 'СБЕР БАНК' Г.МИНСК",
+      "bic": "BPSBBY2X",
+      "source": "counterparties_list"
+    },
+    {
+      "id": "CP-002",
+      "name": "ООО Бета",
+      "unp": "200000102",
+      "account": "BY02BPSB30121962750118273645",
+      "account_numbers": [
+        "BY02BPSB30121962750118273645"
+      ],
+      "bank": "ОАО 'СБЕР БАНК' Г.МИНСК",
+      "bic": "BPSBBY2X",
+      "source": "counterparties_list"
+    },
+    {
+      "id": "CP-003",
+      "name": "ООО Гамма",
+      "unp": "200000103",
+      "account": "BY98BPSB30121962750139350000",
+      "account_numbers": [
+        "BY98BPSB30121962750139350000"
+      ],
+      "bank": "ОАО 'СБЕР БАНК' Г.МИНСК",
+      "bic": "BPSBBY2X",
+      "source": "counterparties_list"
+    },
+    {
+      "id": "CP-004",
+      "name": "ООО Дельта",
+      "unp": "200000104",
+      "account": "BY49BPSB30121962750139360000",
+      "account_numbers": [
+        "BY49BPSB30121962750139360000"
+      ],
+      "bank": "ОАО 'СБЕР БАНК' Г.МИНСК",
+      "bic": "BPSBBY2X",
+      "source": "counterparties_list"
+    },
+    {
+      "id": "CP-005",
+      "name": "ООО Эпсилон",
+      "unp": "200000105",
+      "account": "BY97BPSB30121962750139370000",
+      "account_numbers": [
+        "BY97BPSB30121962750139370000"
+      ],
+      "bank": "ОАО 'СБЕР БАНК' Г.МИНСК",
+      "bic": "BPSBBY2X",
+      "source": "counterparties_list"
+    },
+    {
+      "id": "CP-006",
+      "name": "ООО Дзета",
+      "unp": "200000106",
+      "account": "BY48BPSB30121962750139380000",
+      "account_numbers": [
+        "BY48BPSB30121962750139380000"
+      ],
+      "bank": "ОАО 'СБЕР БАНК' Г.МИНСК",
+      "bic": "BPSBBY2X",
+      "source": "counterparties_list"
+    },
+    {
+      "id": "CP-007",
+      "name": "ООО АСТРА",
+      "unp": "200000107",
+      "account": "BY96BPSB30121962750139390000",
+      "account_numbers": [
+        "BY96BPSB30121962750139390000",
+        "BY47BPSB30121962750139400000"
+      ],
+      "bank": "ОАО 'СБЕР БАНК' Г.МИНСК",
+      "bic": "BPSBBY2X",
+      "source": "counterparties_list"
+    },
+    {
+      "id": "CP-008",
+      "name": "ООО Тета",
+      "unp": "200000108",
+      "account": "BY02BPSB30121962750139330000",
+      "account_numbers": [
+        "BY02BPSB30121962750139330000"
+      ],
+      "bank": "ОАО 'СБЕР БАНК' Г.МИНСК",
+      "bic": "BPSBBY2X",
+      "source": "documents"
+    },
+    {
+      "id": "CP-009",
+      "name": "ООО Каппа",
+      "unp": "200000109",
+      "account": "BY95BPSB30121962750139410000",
+      "account_numbers": [
+        "BY95BPSB30121962750139410000"
+      ],
+      "bank": "ОАО 'СБЕР БАНК' Г.МИНСК",
+      "bic": "BPSBBY2X",
+      "source": "counterparties_list"
+    },
+    {
+      "id": "CP-010",
+      "name": "ООО Омикрон",
+      "unp": "200000110",
+      "account": "BY46BPSB30121962750139420000",
+      "account_numbers": [
+        "BY46BPSB30121962750139420000",
+        "BY94BPSB30121962750139430000"
+      ],
+      "bank": "ОАО 'СБЕР БАНК' Г.МИНСК",
+      "bic": "BPSBBY2X",
+      "source": "counterparties_list"
+    },
+    {
+      "id": "CP-011",
+      "name": "ООО Сигма",
+      "unp": "200000111",
+      "account": "BY02BPSB30121962750139330000",
+      "account_numbers": [
+        "BY02BPSB30121962750139330000"
+      ],
+      "bank": "ОАО 'СБЕР БАНК' Г.МИНСК",
+      "bic": "BPSBBY2X",
+      "source": "documents"
+    },
+    {
+      "id": "CP-012",
+      "name": "ООО Омега",
+      "unp": "200000112",
+      "account": "BY45BPSB30121962750139440000",
+      "account_numbers": [
+        "BY45BPSB30121962750139440000"
+      ],
+      "bank": "ОАО 'СБЕР БАНК' Г.МИНСК",
+      "bic": "BPSBBY2X",
+      "source": "counterparties_list"
+    },
+    {
+      "id": "CP-013",
+      "name": "ООО Ультра",
+      "unp": "200000113",
+      "account": "BY93BPSB30121962750139450000",
+      "account_numbers": [
+        "BY93BPSB30121962750139450000"
+      ],
+      "bank": "ОАО 'СБЕР БАНК' Г.МИНСК",
+      "bic": "BPSBBY2X",
+      "source": "counterparties_list"
+    },
+    {
+      "id": "CP-014",
+      "name": "ООО Фобос",
+      "unp": "200000114",
+      "account": "BY44BPSB30121962750139460000",
+      "account_numbers": [
+        "BY44BPSB30121962750139460000"
+      ],
+      "bank": "ОАО 'СБЕР БАНК' Г.МИНСК",
+      "bic": "BPSBBY2X",
+      "source": "counterparties_list"
+    },
+    {
+      "id": "CP-015",
+      "name": "ООО Деймос",
+      "unp": "200000115",
+      "account": "BY92BPSB30121962750139470000",
+      "account_numbers": [
+        "BY92BPSB30121962750139470000"
+      ],
+      "bank": "ОАО 'СБЕР БАНК' Г.МИНСК",
+      "bic": "BPSBBY2X",
+      "source": "counterparties_list"
+    }
+  ],
+  "documents": [
+    {
+      "tx_id": "doc_20095192",
+      "id": 20095192,
+      "client_id": 2000000020,
+      "counterparty_id": "CP-001",
+      "counterparty_name": "ООО Альфа",
+      "amount": "-1250.00",
+      "currency": "BYN",
+      "date": "2026-11-11",
+      "executed_at": "2026-11-11T10:17:45",
+      "doc_number": "2026112",
+      "purpose": "Оплата по договору № 12 от 02.11.2026 за товары",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121962750139330010",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095204",
+      "id": 20095204,
+      "client_id": 2000000030,
+      "counterparty_id": "CP-007",
+      "counterparty_name": "ООО АСТРА",
+      "amount": "-14500.00",
+      "currency": "BYN",
+      "date": "2026-11-12",
+      "executed_at": "2026-11-12T09:17:42",
+      "doc_number": "2026124",
+      "purpose": "Оплата по договору № 101 от 01.11.2026 за химреактивы",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121962750139330010",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095198",
+      "id": 20095198,
+      "client_id": 2000000021,
+      "counterparty_id": "CP-004",
+      "counterparty_name": "ООО Дельта",
+      "amount": "-2150.00",
+      "currency": "BYN",
+      "date": "2026-11-12",
+      "executed_at": "2026-11-12T11:12:40",
+      "doc_number": "2026118",
+      "purpose": "Оплата по договору № 19 от 04.11.2026 за комплектующие",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121962750139330011",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095193",
+      "id": 20095193,
+      "client_id": 2000000020,
+      "counterparty_id": "CP-001",
+      "counterparty_name": "ООО Альфа",
+      "amount": "-840.50",
+      "currency": "BYN",
+      "date": "2026-11-12",
+      "executed_at": "2026-11-12T11:32:18",
+      "doc_number": "2026113",
+      "purpose": "Доплата по договору № 12 от 02.11.2026 за товары",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY03BPSB30121692710539330020",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095194",
+      "id": 20095194,
+      "client_id": 2000000020,
+      "counterparty_id": "CP-002",
+      "counterparty_name": "ООО Бета",
+      "amount": "-3400.00",
+      "currency": "BYN",
+      "date": "2026-11-13",
+      "executed_at": "2026-11-13T09:42:00",
+      "doc_number": "2026114",
+      "purpose": "Оплата по договору № 45 от 05.11.2026 за услуги",
+      "category": "services",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121962750139330010",
+      "counterparty_account": "BY02BPSB30121962750118273645"
+    },
+    {
+      "tx_id": "doc_20095212",
+      "id": 20095212,
+      "client_id": 2000000031,
+      "counterparty_id": "CP-011",
+      "counterparty_name": "ООО Сигма",
+      "amount": "-8240.00",
+      "currency": "BYN",
+      "date": "2026-11-13",
+      "executed_at": "2026-11-13T10:14:55",
+      "doc_number": "2026132",
+      "purpose": "Оплата по договору № 14 от 03.11.2026 за подшипники",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121961417139450010",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095205",
+      "id": 20095205,
+      "client_id": 2000000030,
+      "counterparty_id": "CP-007",
+      "counterparty_name": "ООО АСТРА",
+      "amount": "-6300.50",
+      "currency": "BYN",
+      "date": "2026-11-14",
+      "executed_at": "2026-11-14T11:22:18",
+      "doc_number": "2026125",
+      "purpose": "Доплата по договору № 101 от 01.11.2026 за химреактивы",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY03BPSB30121692710539330020",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095199",
+      "id": 20095199,
+      "client_id": 2000000021,
+      "counterparty_id": "CP-004",
+      "counterparty_name": "ООО Дельта",
+      "amount": "-490.00",
+      "currency": "BYN",
+      "date": "2026-11-15",
+      "executed_at": "2026-11-15T14:21:55",
+      "doc_number": "2026119",
+      "purpose": "Оплата по счету № 104 от 14.11.2026 за доставку",
+      "category": "logistics",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121962750139330011",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095218",
+      "id": 20095218,
+      "client_id": 2000000032,
+      "counterparty_id": "CP-014",
+      "counterparty_name": "ООО Фобос",
+      "amount": "-24600.00",
+      "currency": "BYN",
+      "date": "2026-11-16",
+      "executed_at": "2026-11-16T09:47:38",
+      "doc_number": "2026138",
+      "purpose": "Оплата по договору № 204 от 05.11.2026 за электротехническое оборудование",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121962223439330121",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095206",
+      "id": 20095206,
+      "client_id": 2000000030,
+      "counterparty_id": "CP-008",
+      "counterparty_name": "ООО Тета",
+      "amount": "-28900.00",
+      "currency": "BYN",
+      "date": "2026-11-16",
+      "executed_at": "2026-11-16T10:08:11",
+      "doc_number": "2026126",
+      "purpose": "Оплата по счету № 215 от 10.11.2026 за лабораторное оборудование",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121862741144130010",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095213",
+      "id": 20095213,
+      "client_id": 2000000031,
+      "counterparty_id": "CP-011",
+      "counterparty_name": "ООО Сигма",
+      "amount": "-4150.75",
+      "currency": "BYN",
+      "date": "2026-11-16",
+      "executed_at": "2026-11-16T14:07:40",
+      "doc_number": "2026133",
+      "purpose": "Доплата по спецификации № 2 к договору № 14 от 03.11.2026",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY03BPSB30121626386539330020",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095195",
+      "id": 20095195,
+      "client_id": 2000000020,
+      "counterparty_id": "CP-002",
+      "counterparty_name": "ООО Бета",
+      "amount": "-1950.00",
+      "currency": "BYN",
+      "date": "2026-11-16",
+      "executed_at": "2026-11-16T15:07:19",
+      "doc_number": "2026115",
+      "purpose": "Аванс по договору № 45 от 05.11.2026 за услуги",
+      "category": "services",
+      "status": "Исполнен",
+      "customer_account": "BY03BPSB30121692710539330020",
+      "counterparty_account": "BY02BPSB30121962750118273645"
+    },
+    {
+      "tx_id": "doc_20095214",
+      "id": 20095214,
+      "client_id": 2000000031,
+      "counterparty_id": "CP-012",
+      "counterparty_name": "ООО Омега",
+      "amount": "-15900.00",
+      "currency": "BYN",
+      "date": "2026-11-17",
+      "executed_at": "2026-11-17T09:32:04",
+      "doc_number": "2026134",
+      "purpose": "Оплата по счету № 78 от 12.11.2026 за металлопрокат",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121862114563130010",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095200",
+      "id": 20095200,
+      "client_id": 2000000021,
+      "counterparty_id": "CP-005",
+      "counterparty_name": "ООО Эпсилон",
+      "amount": "-5600.00",
+      "currency": "BYN",
+      "date": "2026-11-17",
+      "executed_at": "2026-11-17T09:52:44",
+      "doc_number": "2026120",
+      "purpose": "Оплата по договору № 77 от 08.11.2026 за сырье",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121962750139330011",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095196",
+      "id": 20095196,
+      "client_id": 2000000020,
+      "counterparty_id": "CP-003",
+      "counterparty_name": "ООО Гамма",
+      "amount": "-4200.00",
+      "currency": "BYN",
+      "date": "2026-11-17",
+      "executed_at": "2026-11-17T12:12:05",
+      "doc_number": "2026116",
+      "purpose": "Оплата по счету № 88 от 10.11.2026 за материалы",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121962750139330010",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095202",
+      "id": 20095202,
+      "client_id": 2000000022,
+      "counterparty_id": "CP-006",
+      "counterparty_name": "ООО Дзета",
+      "amount": "-1780.00",
+      "currency": "BYN",
+      "date": "2026-11-18",
+      "executed_at": "2026-11-18T10:07:32",
+      "doc_number": "2026122",
+      "purpose": "Оплата по договору № 34 от 09.11.2026 за товар",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121962750139330011",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095207",
+      "id": 20095207,
+      "client_id": 2000000030,
+      "counterparty_id": "CP-008",
+      "counterparty_name": "ООО Тета",
+      "amount": "-7450.00",
+      "currency": "BYN",
+      "date": "2026-11-18",
+      "executed_at": "2026-11-18T14:32:15",
+      "doc_number": "2026127",
+      "purpose": "Оплата по акту № 48 от 17.11.2026 за пусконаладочные работы",
+      "category": "services",
+      "status": "Исполнен",
+      "customer_account": "BY03BPSB30121629701539330021",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095197",
+      "id": 20095197,
+      "client_id": 2000000020,
+      "counterparty_id": "CP-003",
+      "counterparty_name": "ООО Гамма",
+      "amount": "-6750.80",
+      "currency": "BYN",
+      "date": "2026-11-18",
+      "executed_at": "2026-11-18T16:47:30",
+      "doc_number": "2026117",
+      "purpose": "Оплата по счету № 91 от 15.11.2026 за оборудование",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY03BPSB30121692710539330020",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095208",
+      "id": 20095208,
+      "client_id": 2000000030,
+      "counterparty_id": "CP-009",
+      "counterparty_name": "ООО Каппа",
+      "amount": "-9800.25",
+      "currency": "BYN",
+      "date": "2026-11-19",
+      "executed_at": "2026-11-19T11:15:02",
+      "doc_number": "2026128",
+      "purpose": "Оплата по договору № 62 от 03.11.2026 за тару и упаковку",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121962750139330010",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095215",
+      "id": 20095215,
+      "client_id": 2000000031,
+      "counterparty_id": "CP-012",
+      "counterparty_name": "ООО Омега",
+      "amount": "-6420.30",
+      "currency": "BYN",
+      "date": "2026-11-19",
+      "executed_at": "2026-11-19T11:47:12",
+      "doc_number": "2026135",
+      "purpose": "Оплата по счету № 84 от 18.11.2026 за крепежные изделия",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121961417139450010",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095219",
+      "id": 20095219,
+      "client_id": 2000000032,
+      "counterparty_id": "CP-014",
+      "counterparty_name": "ООО Фобос",
+      "amount": "-11850.40",
+      "currency": "BYN",
+      "date": "2026-11-19",
+      "executed_at": "2026-11-19T14:20:31",
+      "doc_number": "2026139",
+      "purpose": "Оплата по акту № 73 от 18.11.2026 за монтажные работы",
+      "category": "services",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121865434563352010",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095201",
+      "id": 20095201,
+      "client_id": 2000000021,
+      "counterparty_id": "CP-005",
+      "counterparty_name": "ООО Эпсилон",
+      "amount": "-3120.75",
+      "currency": "BYN",
+      "date": "2026-11-19",
+      "executed_at": "2026-11-19T16:14:29",
+      "doc_number": "2026121",
+      "purpose": "Окончательный расчет по договору № 77 от 08.11.2026",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121962750139330011",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095220",
+      "id": 20095220,
+      "client_id": 2000000032,
+      "counterparty_id": "CP-015",
+      "counterparty_name": "ООО Деймос",
+      "amount": "-19400.00",
+      "currency": "BYN",
+      "date": "2026-11-20",
+      "executed_at": "2026-11-20T11:34:47",
+      "doc_number": "2026140",
+      "purpose": "Оплата по договору № 118 от 07.11.2026 за кабельную продукцию",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121962223439330121",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095203",
+      "id": 20095203,
+      "client_id": 2000000022,
+      "counterparty_id": "CP-006",
+      "counterparty_name": "ООО Дзета",
+      "amount": "-920.40",
+      "currency": "BYN",
+      "date": "2026-11-20",
+      "executed_at": "2026-11-20T13:42:10",
+      "doc_number": "2026123",
+      "purpose": "Оплата по счету № 56 от 19.11.2026 за услуги логистики",
+      "category": "logistics",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121962750139330011",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095216",
+      "id": 20095216,
+      "client_id": 2000000031,
+      "counterparty_id": "CP-013",
+      "counterparty_name": "ООО Ультра",
+      "amount": "-11300.00",
+      "currency": "BYN",
+      "date": "2026-11-20",
+      "executed_at": "2026-11-20T15:12:58",
+      "doc_number": "2026136",
+      "purpose": "Оплата по договору № 51 от 06.11.2026 за автозапчасти",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY03BPSB30121626386539330020",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095209",
+      "id": 20095209,
+      "client_id": 2000000030,
+      "counterparty_id": "CP-009",
+      "counterparty_name": "ООО Каппа",
+      "amount": "-5120.00",
+      "currency": "BYN",
+      "date": "2026-11-20",
+      "executed_at": "2026-11-20T15:42:50",
+      "doc_number": "2026129",
+      "purpose": "Аванс по спецификации № 4 к договору № 62 от 03.11.2026",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY03BPSB30121692710539330020",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095210",
+      "id": 20095210,
+      "client_id": 2000000030,
+      "counterparty_id": "CP-010",
+      "counterparty_name": "ООО Омикрон",
+      "amount": "-4350.00",
+      "currency": "BYN",
+      "date": "2026-11-21",
+      "executed_at": "2026-11-21T10:27:39",
+      "doc_number": "2026130",
+      "purpose": "Оплата по счету № 309 от 18.11.2026 за транспортные услуги",
+      "category": "logistics",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121862741144130010",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095217",
+      "id": 20095217,
+      "client_id": 2000000031,
+      "counterparty_id": "CP-013",
+      "counterparty_name": "ООО Ультра",
+      "amount": "-5780.90",
+      "currency": "BYN",
+      "date": "2026-11-23",
+      "executed_at": "2026-11-23T11:22:35",
+      "doc_number": "2026137",
+      "purpose": "Окончательный расчет по договору № 51 от 06.11.2026",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121862114563130010",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095211",
+      "id": 20095211,
+      "client_id": 2000000030,
+      "counterparty_id": "CP-010",
+      "counterparty_name": "ООО Омикрон",
+      "amount": "-3890.60",
+      "currency": "BYN",
+      "date": "2026-11-23",
+      "executed_at": "2026-11-23T11:52:14",
+      "doc_number": "2026131",
+      "purpose": "Оплата по счету № 315 от 20.11.2026 за экспедирование грузов",
+      "category": "logistics",
+      "status": "Исполнен",
+      "customer_account": "BY03BPSB30121629701539330021",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    },
+    {
+      "tx_id": "doc_20095221",
+      "id": 20095221,
+      "client_id": 2000000032,
+      "counterparty_id": "CP-015",
+      "counterparty_name": "ООО Деймос",
+      "amount": "-7620.85",
+      "currency": "BYN",
+      "date": "2026-11-23",
+      "executed_at": "2026-11-23T12:17:44",
+      "doc_number": "2026141",
+      "purpose": "Оплата по счету № 412 от 21.11.2026 за измерительные приборы",
+      "category": "supplier",
+      "status": "Исполнен",
+      "customer_account": "BY02BPSB30121865434563352010",
+      "counterparty_account": "BY02BPSB30121962750139330000"
+    }
+  ]
+}

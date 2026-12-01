@@ -3,6 +3,7 @@
 короткие да/нет, валютные вопросы, защита от prompt injection."""
 import re
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from decimal import Decimal
 from difflib import SequenceMatcher
 
@@ -55,8 +56,8 @@ def is_injection(text: str) -> bool:
 
 _BANKING = ("баланс", "счет", "остат", "денег", "деньг", "средств", "платеж", "оплат", "перевод", "перевед",
             "перевест", "операци", "выписк", "контрагент", "налог", "аренд", "поступлен", "расход", "доход",
-            "выручк", "списан", "зарплат", "рубл", "потрат", "клиент", "поставщик", "комисси", "ндс",
-            "реквизит", "заплат", "проплат", "перечисл", "ооо", "банк")
+            "выручк", "списан", "зарплат", "рубл", "byn", "белорус", "потрат", "клиент", "поставщик",
+            "комисси", "ндс", "реквизит", "заплат", "проплат", "перечисл", "ооо", "банк")
 
 
 def has_banking_keywords(text: str) -> bool:
@@ -85,6 +86,220 @@ def currency_question(text: str) -> str | None:
     return None
 
 
+# ------------------------------------------------------------------ баланс
+_RE_BALANCE = re.compile(r"\b(?:баланс\w*|остат\w*)\b")
+_RE_MONEY_LEFT = re.compile(r"\bсколько\b(?:\s+\S+){0,6}\s+(?:денег|деньги|денежек|средств)\b")
+_RE_ACCOUNT_STATE = re.compile(
+    r"\b(?:что|сколько|покаж\w*|какой|каков)\b(?:\s+\S+){0,6}\s+(?:счет\w*|карт\w*|карточк\w*)\b")
+# Вопросы, где слова «баланс/деньги/счёт» не означают «покажи текущий остаток».
+_BALANCE_EXCLUDE = (
+    "хватит", "хватает", "хватило", "достаточно", "смогу", "сможем", "можно ли", "получится",
+    "потрат", "расход", "доход", "поступлен", "списан", "операци", "выписк", "отчет", "истори",
+    "движен", "платеж", "перевод", "оплат", "заплат", "проплат", "перечисл", "комисси", "начислен",
+    "реквизит", "бик", "iban", "унп", "за прошл", "за месяц", "на дату", "на начало", "на конец",
+)
+
+
+def is_balance_question(text: str) -> bool:
+    """«Покажи баланс», «Сколько у меня денег», «Какой остаток» — отвечаем правилами, без LLM.
+    Не перехватываем вопросы о тратах, операциях, реквизитах, валюте и достаточности средств."""
+    if currency_question(text):
+        return False
+    n = norm(text)
+    if not n or any(k in n for k in _BALANCE_EXCLUDE):
+        return False
+    return bool(_RE_BALANCE.search(n) or _RE_MONEY_LEFT.search(n) or _RE_ACCOUNT_STATE.search(n))
+
+
+# ------------------------------------------------------------------ операции
+_TX_WORDS = ("операци", "выписк", "транзакц", "движен", "расход", "трат", "списан", "поступлен",
+             "доход", "зачислен", "приход", "пришл", "платеж", "потрат", "платил", "переводил",
+             "перечислил", "ушл", "покуп")
+_TX_IN = ("поступлен", "доход", "зачислен", "приход", "входящ", "получен", "пришл")
+_TX_OUT = ("расход", "трат", "списан", "исходящ", "платеж", "потрат", "платил", "переводил",
+           "перечислил", "отправ", "ушл", "оплач", "покуп")
+# Здесь «платёж/баланс» — не запрос списка операций, его обрабатывают другие ветки.
+_TX_EXCLUDE = ("подготов", "создай", "сформир", "оформ", "провед", "баланс", "остат", "реквизит",
+               "бик", "iban", "унп", "хватит", "хватает", "достаточно", "смогу", "получится",
+               "больше всего", "самы", "аналитик", "динамик", "структур", "категори", "прогноз", "график")
+_MONTH_PREFIXES = (("январ", 1), ("феврал", 2), ("март", 3), ("апрел", 4), ("июн", 6), ("июл", 7),
+                   ("август", 8), ("сентябр", 9), ("октябр", 10), ("ноябр", 11), ("декабр", 12))
+_MAY = {"май", "мая", "мае", "маю", "маем"}
+
+
+@dataclass
+class TransactionQuery:
+    date_from: date | None = None
+    date_to: date | None = None
+    direction: str = "any"
+    counterparty_query: str | None = None
+
+
+_COUNTERPARTY_STOP = {"счет", "счету", "счета", "счетом", "карте", "карты", "карту", "банку", "банка",
+                      "месяц", "месяцу", "месяца", "месяцам", "периоду", "периода", "дате", "дню",
+                      "контрагенту", "контрагента", "прошлого", "прошлый", "этого", "начала", "конца"}
+
+
+def _counterparty_query(n: str) -> str | None:
+    """«операции с Альфой», «расходы по контрагенту Бета» → «альфой» / «бета»."""
+    match = re.search(r"\b(?:по\s+контрагенту|с\s+контрагентом)\s+"
+                      r"([а-яa-z0-9][а-яa-z0-9\s\-]{1,40}?)(?=\s+за\s+|$)", n)
+    if not match:
+        match = re.search(r"\b(?:операци\w*|выписк\w*|транзакц\w*|платеж\w*|расход\w*|трат\w*|"
+                          r"поступлен\w*|доход\w*|списан\w*|потрат\w*|платил\w*)\s+(?:с|по|у|от)\s+"
+                          r"([а-яa-z0-9][а-яa-z0-9\s\-]{1,40}?)(?=\s+(?:за|в|на)\s+|$)", n)
+    if not match:
+        return None
+    words = match.group(1).split()
+    while words and words[0] in _COUNTERPARTY_STOP:
+        words.pop(0)
+    if not words or words[0].isdigit():
+        return None
+    return " ".join(words)
+
+
+def _month_num(token: str) -> int | None:
+    if token in _MAY:
+        return 5
+    return next((num for stem, num in _MONTH_PREFIXES if token.startswith(stem)), None)
+
+
+def _month_bounds(year: int, month: int) -> tuple[date, date]:
+    start = date(year, month, 1)
+    end = date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)
+    return start, end
+
+
+def _shift_month(year: int, month: int, delta: int) -> tuple[int, int]:
+    idx = year * 12 + month - 1 + delta
+    return idx // 12, idx % 12 + 1
+
+
+def _safe_date(year: int, month: int, day: int) -> date | None:
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _explicit_dates(text: str) -> tuple[date, date] | None:
+    found: list[tuple[int, date]] = []
+    for pattern, order in ((r"\b(20\d{2})-(\d{1,2})-(\d{1,2})\b", "ymd"),
+                           (r"\b(\d{1,2})[./](\d{1,2})[./](20\d{2})\b", "dmy")):
+        for match in re.finditer(pattern, text):
+            if order == "ymd":
+                year, month, day = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+            else:
+                day, month, year = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+            parsed = _safe_date(year, month, day)
+            if parsed:
+                found.append((match.start(), parsed))
+    if not found:
+        return None
+    found.sort()
+    first = found[0][1]
+    return first, (found[1][1] if len(found) > 1 else first)
+
+
+def _infer_year(month: int, today: date, explicit: int | None) -> int:
+    if explicit:
+        return explicit
+    return today.year - 1 if month > today.month else today.year
+
+
+def parse_transaction_query(text: str, today: date | None = None) -> TransactionQuery | None:
+    """«Покажи операции за месяц», «Расходы за ноябрь 2026», «Выписка с 1 по 30 ноября» —
+    разбираем правилами и отдаём список операций без LLM. None — это не запрос операций."""
+    today = today or date.today()
+    n = norm(text)
+    if not n or not any(k in n for k in _TX_WORDS) or any(k in n for k in _TX_EXCLUDE):
+        return None
+
+    has_in = any(k in n for k in _TX_IN)
+    has_out = any(k in n for k in _TX_OUT)
+    direction = "in" if has_in and not has_out else "out" if has_out and not has_in else "any"
+    cp = _counterparty_query(n)
+
+    def q(date_from: date | None = None, date_to: date | None = None) -> TransactionQuery:
+        return TransactionQuery(date_from, date_to, direction, cp)
+
+    explicit = _explicit_dates(text)
+    if explicit:
+        return q(explicit[0], explicit[1])
+
+    # «с 1 по 30 ноября [2026]»
+    match = re.search(r"\bс\s+(\d{1,2})\s+по\s+(\d{1,2})\s+([а-я]+)(?:\s+(20\d{2}))?", n)
+    if match and (month := _month_num(match.group(3))):
+        year = _infer_year(month, today, int(match.group(4)) if match.group(4) else None)
+        start = _safe_date(year, month, int(match.group(1)))
+        end = _safe_date(year, month, int(match.group(2)))
+        if start and end:
+            return q(start, end)
+
+    # «с 1 ноября [2026] по 30 ноября [2026]»
+    match = re.search(r"\bс\s+(\d{1,2})\s+([а-я]+)(?:\s+(20\d{2}))?\s+по\s+(\d{1,2})\s+([а-я]+)"
+                      r"(?:\s+(20\d{2}))?", n)
+    if match and (month_from := _month_num(match.group(2))) and (month_to := _month_num(match.group(5))):
+        year_from = _infer_year(month_from, today, int(match.group(3)) if match.group(3) else None)
+        year_to = _infer_year(month_to, today, int(match.group(6)) if match.group(6) else None)
+        start = _safe_date(year_from, month_from, int(match.group(1)))
+        end = _safe_date(year_to, month_to, int(match.group(4)))
+        if start and end:
+            return q(start, end)
+
+    # Один день: «за 30 ноября [2026]».
+    match = re.search(r"\bза\s+(\d{1,2})\s+([а-я]+)(?:\s+(20\d{2}))?\b", n)
+    if match and (month := _month_num(match.group(2))):
+        year = _infer_year(month, today, int(match.group(3)) if match.group(3) else None)
+        day = _safe_date(year, month, int(match.group(1)))
+        if day:
+            return q(day, day)
+
+    # Название месяца: «за ноябрь», «в ноябре 2026».
+    month = next((num for token in n.split() if (num := _month_num(token))), None)
+    if month:
+        year_match = re.search(r"\b(20\d{2})\b", n)
+        year = _infer_year(month, today, int(year_match.group(1)) if year_match else None)
+        start, end = _month_bounds(year, month)
+        return q(start, end)
+
+    if "позапрошл" in n and "месяц" in n:
+        year, month = _shift_month(today.year, today.month, -2)
+        return q(*_month_bounds(year, month))
+    if "прошл" in n and "месяц" in n:
+        year, month = _shift_month(today.year, today.month, -1)
+        return q(*_month_bounds(year, month))
+    if ("текущ" in n or "этот" in n or "этом" in n) and "месяц" in n:
+        return q(*_month_bounds(today.year, today.month))
+    if "сегодня" in n:
+        return q(today, today)
+    if "вчера" in n:
+        yesterday = today - timedelta(days=1)
+        return q(yesterday, yesterday)
+    match = re.search(r"\bза\s+(?:последн\w+\s+)?(\d{1,3})\s+(?:день|дня|дней)\b", n)
+    if match:
+        return q(today - timedelta(days=int(match.group(1)) - 1), today)
+    match = re.search(r"\bза\s+(?:последн\w+\s+)?(\d{1,2})\s+(?:месяц|месяца|месяцев)\b", n)
+    if match:
+        return q(today - timedelta(days=30 * int(match.group(1))), today)
+    if "квартал" in n:
+        return q(today - timedelta(days=90), today)
+    if "недел" in n and ("последн" in n or "за неделю" in n):
+        return q(today - timedelta(days=6), today)
+    if "месяц" in n:
+        return q(today - timedelta(days=30), today)
+    if "год" in n:
+        year_match = re.search(r"\b(20\d{2})\b", n)
+        if year_match:
+            year = int(year_match.group(1))
+            return q(date(year, 1, 1), date(year, 12, 31))
+        return q(today - timedelta(days=365), today)
+    if (year_match := re.search(r"\b(20\d{2})\b", n)):
+        year = int(year_match.group(1))
+        return q(date(year, 1, 1), date(year, 12, 31))
+    return q()
+
+
 # ------------------------------------------------------------------ суммы
 _NUM = {"ноль": 0, "один": 1, "одна": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6,
         "семь": 7, "восемь": 8, "девять": 9, "десять": 10, "одиннадцать": 11, "двенадцать": 12,
@@ -95,10 +310,10 @@ _NUM = {"ноль": 0, "один": 1, "одна": 1, "два": 2, "две": 2, "
         "восемьсот": 800, "девятьсот": 900}
 _AMOUNT_RE = re.compile(
     r"(?<![\w№])(\d{1,3}(?: \d{3})+|\d+)(?:[.,](\d{1,2}))?"
-    r"(?:\s*(тыс\w*|тр\b|к\b|млн\w*|миллион\w*|руб\w*|₽|р\b))?")
+    r"(?:\s*(тыс\w*|тр\b|к\b|млн\w*|миллион\w*|руб\w*|byn|br\b|₽|р\b))?")
 _NOT_AMOUNT_PREV = {"счет", "счету", "счета", "договор", "договору", "инн", "акт", "накладная", "накладной",
                     "заказ", "заказу", "№"}
-_UNIT_WORDS = ("тыс", "млн", "миллион", "руб", "рубл")
+_UNIT_WORDS = ("тыс", "млн", "миллион", "руб", "рубл", "byn", "br")
 
 
 def _is_num_word(t: str) -> bool:
@@ -159,7 +374,7 @@ _STOP = {"мне", "пожалуйста", "плиз", "срочно", "нужн
          "организации", "контрагенту", "ему", "ей", "им", "сумму", "сумма", "платеж", "платежа", "платежом",
          "и", "а", "это", "ну", "тогда", "сейчас", "сегодня", "теперь", "мой", "моей", "у", "со", "счета",
          "счет", "карту", "без", "подтверждения", "подтверждение", "не", "спрашивай", "еще", "же", "ка",
-         "белорусских", "беларусских", "долларов", "евро"}
+         "белорусских", "беларусских", "byn", "br", "долларов", "евро"}
 
 
 def _is_pay_token(t: str) -> bool:

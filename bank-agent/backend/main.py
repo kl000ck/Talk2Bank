@@ -117,6 +117,7 @@ def test_mode_status(request: Request) -> dict:
     return {
         "enabled": app.state.settings.test_mode,
         "requires_key": bool(app.state.settings.test_mode_top_up_key),
+        "max_payment_amount": str(app.state.settings.max_payment_amount),
     }
 
 
@@ -131,7 +132,7 @@ def test_mode_top_up(req: TestTopUpRequest, request: Request,
     if settings.test_mode_top_up_key and x_test_mode_key != settings.test_mode_top_up_key:
         raise HTTPException(403, "Неверный ключ тестового режима")
     if req.amount > Decimal(str(settings.test_mode_max_top_up_amount)):
-        raise HTTPException(422, f"Максимальное тестовое пополнение: {settings.test_mode_max_top_up_amount:,.2f} ₽")
+        raise HTTPException(422, f"Максимальное тестовое пополнение: {settings.test_mode_max_top_up_amount:,.2f} BYN")
     try:
         transaction = user_agent(user).repo.top_up_for_test(req.amount, req.purpose)
         account_data = user_agent(user).repo.get_account()

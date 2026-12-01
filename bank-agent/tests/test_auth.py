@@ -13,7 +13,7 @@ def registration(email: str = "owner@example.com", username: str = "owner") -> R
     return RegisterRequest(
         email=email,
         username=username,
-        phone="+7 (900) 123-45-67",
+        phone="+375 (29) 123-45-67",
         password="StrongPass123",
         password_confirmation="StrongPass123",
     )
@@ -24,7 +24,7 @@ def test_register_hashes_password_and_authenticates_by_email_or_username(tmp_pat
     user = store.register(registration())
 
     assert user["email"] == "owner@example.com"
-    assert user["phone"] == "+79001234567"
+    assert user["phone"] == "+375291234567"
     assert store.authenticate(LoginRequest(identifier="owner@example.com", password="StrongPass123"))["id"] == user["id"]
     assert store.authenticate(LoginRequest(identifier="owner", password="StrongPass123"))["id"] == user["id"]
 
@@ -37,11 +37,11 @@ def test_register_hashes_password_and_authenticates_by_email_or_username(tmp_pat
 def test_phone_can_be_updated_and_is_normalized(tmp_path: Path):
     store = make_store(tmp_path)
     user = store.register(registration())
-    phone = UpdatePhoneRequest(phone="8 (900) 999-88-77").phone
-    assert phone == "+79009998877"
+    phone = UpdatePhoneRequest(phone="+375 (33) 999-88-77").phone
+    assert phone == "+375339998877"
     updated = store.update_phone(user["id"], phone)
-    assert updated["phone"] == "+79009998877"
-    assert store.user_by_token(store.create_session(user["id"]))["phone"] == "+79009998877"
+    assert updated["phone"] == "+375339998877"
+    assert store.user_by_token(store.create_session(user["id"]))["phone"] == "+375339998877"
 
 
 def test_registration_rejects_mismatched_passwords(tmp_path: Path):

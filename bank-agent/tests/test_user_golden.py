@@ -1,7 +1,9 @@
-"""Те же golden-кейсы на РЕАЛЬНОМ хранилище приложения (UserBankRepository, SQLite):
-именно оно подключено в backend/main.py, поэтому нечёткий поиск обязан работать и там."""
-import sqlite3
-from datetime import date, timedelta
+"""Golden-кейсы на реальном хранилище приложения (UserBankRepository, SQLite).
+
+Именно это хранилище подключено в backend/main.py. Пользователь получает
+реального клиента VADAROD: счёт, остаток, контрагентов и исполненные документы.
+"""
+from decimal import Decimal
 
 from backend.agent.core import BankAgent
 from backend.agent.pending import PendingStore
@@ -12,49 +14,91 @@ from backend.schemas import ChatRequest
 from tests.test_golden import FakeRouter
 
 
-def make_agent(tmp_path):
-    tmp_path.mkdir(parents=True, exist_ok=True)
+def make_agent(db_path, user_id: int = 1) -> BankAgent:
+    repo = UserBankRepository(user_id, "tester", db_path)
+    settings = Settings(_env_file=None, log_file="logs/test.jsonl")
+    return BankAgent(FakeRouter(), repo, build_registry(), PendingStore(60), settings,
+                     phone="+375291234567")
+
+
+def say(agent: BankAgent, text: str):
+    return agent.handle_chat(ChatRequest(session_id="u", message=text))
+
+
+def test_user_repository_seeds_real_client(tmp_path):
     repo = UserBankRepository(1, "tester", tmp_path / "bank.sqlite3")
-    d = lambda n: (date.today() - timedelta(days=n)).isoformat()  # noqa: E731
-    with sqlite3.connect(repo.db_path) as db:
-        db.execute("UPDATE bank_accounts SET balance = '385200.50' WHERE user_id = 1")
-        for i, (days, amt, cp, name, purpose, cat) in enumerate([
-            (9, "-60000", "cp_003", "ИП Иванов Алексей Андреевич", "Аренда офиса за месяц", "rent"),
-            (5, "-45000", "cp_001", "ООО «Ромашка»", "Оплата по счёту №77 за материалы", "supplier"),
-            (14, "-15500", "cp_002", "ООО «Ромашка-Опт»", "Оплата по счёту №31 за упаковку", "supplier")]):
-            db.execute("INSERT INTO bank_transactions(user_id, tx_id, tx_date, amount, counterparty_id, "
-                       "counterparty_name, purpose, category) VALUES (1,?,?,?,?,?,?,?)",
-                       (f"t{i}", d(days), amt, cp, name, purpose, cat))
-    s = Settings(_env_file=None, log_file="logs/test.jsonl")
-    return BankAgent(FakeRouter(), repo, build_registry(), PendingStore(60), s, phone="+79001234567")
+
+    account = repo.get_account()
+    assert account.client_id == "2000000020"
+    assert account.owner == "Индивидуальный предприниматель Васин Александр Сергеевич"
+    assert account.number == "BY02BPSB30121962750139330010"
+    assert account.currency == "BYN"
+    assert account.balance == Decimal("24950")
+    assert account.bank_name == "ОАО 'СБЕР БАНК' Г.МИНСК"
+    assert account.bic == "BPSBBY2X"
+
+    transactions = repo.search_transactions()
+    assert len(transactions) == 6
+    assert {tx.counterparty_id for tx in transactions} == {"CP-001", "CP-002", "CP-003"}
+    assert all(tx.amount < 0 for tx in transactions)
+
+    assert [cp.counterparty_id for cp in repo.find_counterparties("альфе")] == ["CP-001"]
+    assert repo.get_counterparty("CP-003").name == "ООО Гамма"
 
 
-def say(a, text):
-    return a.handle_chat(ChatRequest(session_id="u", message=text))
+def test_purpose_inference_and_sms_payment_persist(tmp_path):
+    db_path = tmp_path / "bank.sqlite3"
+    agent = make_agent(db_path)
+    before = agent.repo.get_account().balance
+
+    response = say(agent, "Оплати 4200 за материалы")
+    assert response.status == "needs_confirmation"
+    action = response.pending_action
+    draft = action.draft
+    assert draft.counterparty.counterparty_id == "CP-003"
+    assert draft.amount == Decimal("4200")
+    assert "материал" in draft.purpose.lower()
+    assert agent.repo.get_account().balance == before  # деньги ещё не списаны
+
+    response = say(agent, "Да")
+    assert response.status == "needs_confirmation" and "код" in response.message.lower()
+    code = action.sms_debug_code
+
+    response = say(agent, code)
+    assert response.status == "answer" and response.resolved_action.status == "confirmed"
+    assert agent.repo.get_account().balance == before - Decimal("4200")
+
+    # Платёж и новая операция сохранились в SQLite.
+    reopened = UserBankRepository(1, "tester", db_path)
+    assert reopened.get_account().balance == Decimal("20750")
+    transactions = reopened.search_transactions()
+    assert len(transactions) == 7
+    assert transactions[0].counterparty_id == "CP-003"
+    assert transactions[0].amount == Decimal("-4200")
 
 
-def test_romashka_cases_work_on_user_repository(tmp_path):
-    for i, phrase in enumerate(("Оплати ромашке 20000", "Оплати ООО Ромашка 20000 за пенопласт", "Опдати ромашке 20к")):
-        r = say(make_agent(tmp_path / f"db{i}"), phrase)
-        assert r.status == "needs_confirmation", (phrase, r.message)
-        assert r.pending_action.draft.counterparty.counterparty_id == "cp_001"
+def test_alfa_variants_work_on_user_repository(tmp_path):
+    for index, phrase in enumerate(("Оплати альфе 2000",
+                                    "Оплати ООО Альфа 2 000 за товары",
+                                    "Заплати альфа 2к")):
+        agent = make_agent(tmp_path / f"db{index}")
+        response = say(agent, phrase)
+        assert response.status == "needs_confirmation", (phrase, response.message)
+        assert response.pending_action.draft.counterparty.counterparty_id == "CP-001"
+        assert response.pending_action.draft.amount == Decimal("2000")
 
 
-def test_rent_inferred_from_history_and_confirmed_by_text(tmp_path):
-    a = make_agent(tmp_path)
-    r = say(a, "Оплати 35400 за аренду")
-    assert r.status == "needs_confirmation" and r.pending_action.draft.counterparty.counterparty_id == "cp_003"
-    pending = r.pending_action
-    r = say(a, "Да")
-    assert r.status == "needs_confirmation" and "код" in r.message.lower()
-    r = say(a, pending.sms_debug_code)
-    assert r.resolved_action.status == "confirmed"
-    assert a.repo.get_account().balance == 385200.50 - 35400
+def test_new_low_balance_client_gets_clear_message(tmp_path):
+    # Пользователь 5 закреплён за РУП «Минскэнерго» с остатком 110 BYN.
+    repo = UserBankRepository(5, "low", tmp_path / "bank.sqlite3")
+    assert repo.client_id == 2000000032
+    assert repo.get_account().balance == Decimal("110")
+    agent = BankAgent(FakeRouter(), repo, build_registry(), PendingStore(60),
+                      Settings(_env_file=None, log_file="logs/test.jsonl"),
+                      phone="+375291234567")
 
-
-def test_new_user_with_zero_balance_gets_clear_message(tmp_path):
-    repo = UserBankRepository(7, "new", tmp_path / "bank.sqlite3")
-    a = BankAgent(FakeRouter(), repo, build_registry(), PendingStore(60),
-                  Settings(_env_file=None, log_file="logs/test.jsonl"), phone="+79001234567")
-    r = say(a, "Оплати ромашке 5000")
-    assert r.status == "answer" and "не хватает" in r.message
+    response = say(agent, "Оплати Фобосу 5000")
+    assert response.status == "answer"
+    assert "не хватает" in response.message.lower()
+    assert response.pending_action is None
+    assert repo.get_account().balance == Decimal("110")

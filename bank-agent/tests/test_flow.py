@@ -1,4 +1,7 @@
-"""Смоук-тест без реальных LLM: подменяем router скриптованными ответами."""
+"""Смоук-тест без реальных LLM: подменяем router скриптованными ответами.
+
+Данные — реальный клиент VADAROD 2000000020 (ИП Васин), остаток 24 950 BYN.
+"""
 import json
 from types import SimpleNamespace as NS
 
@@ -20,46 +23,61 @@ class Msg:
         self.content, self.tool_calls = content, calls
 
 
-
 class FakeRouter:
     def __init__(self, script): self.script = list(script)
     def classify(self, _): return IntentResult(intent="payment")
     def orchestrate(self, *_): return self.script.pop(0), "external"
 
 
-def make(script):
-    s = Settings(_env_file=None, log_file="logs/test.jsonl")
-    return BankAgent(FakeRouter(script), MockBankRepository(), build_registry(), PendingStore(60), s,
-                     phone="+79001234567")
+def make(script, repo=None):
+    settings = Settings(_env_file=None, log_file="logs/test.jsonl")
+    return BankAgent(FakeRouter(script), repo or MockBankRepository(), build_registry(), PendingStore(60),
+                     settings, phone="+375291234567")
 
 
 def test_payment_requires_confirmation_then_executes():
-    a = make([Msg(calls=[tc("1", "find_counterparty", {"query": "ТехноСнаб"})]),
-              Msg(calls=[tc("2", "prepare_payment", {"counterparty_id": "cp_004", "amount": 50000, "purpose": "Оплата счёта"})])])
-    before = a.repo.get_account().balance
-    r = a.handle_chat(ChatRequest(session_id="t", message="Подготовь платёж для ТехноСнаб на 50000"))
-    assert r.status == "needs_confirmation" and r.pending_action
-    assert r.pending_action.sms_required and r.pending_action.phone_masked
-    assert a.repo.get_account().balance == before  # деньги НЕ списаны
-    code = r.pending_action.sms_debug_code
+    agent = make([
+        Msg(calls=[tc("1", "find_counterparty", {"query": "Альфа"})]),
+        Msg(calls=[tc("2", "prepare_payment", {"counterparty_id": "CP-001", "amount": 5000,
+                                               "purpose": "Оплата по договору"})]),
+    ])
+    before = agent.repo.get_account().balance
+    assert before == 24950
+
+    response = agent.handle_chat(ChatRequest(session_id="t", message="Подготовь платёж Альфе на 5000"))
+    assert response.status == "needs_confirmation" and response.pending_action
+    assert response.pending_action.draft.counterparty.name == "ООО Альфа"
+    assert response.pending_action.sms_required and response.pending_action.phone_masked
+    assert agent.repo.get_account().balance == before  # деньги НЕ списаны
+
+    code = response.pending_action.sms_debug_code
     assert code and len(code) == 6
-    c = a.confirm(r.pending_action.action_id, True, code)
-    assert c.status == "confirmed" and a.repo.get_account().balance == before - 50000
-    assert a.confirm(r.pending_action.action_id, True).status == "confirmed"  # повтор не списывает дважды
-    assert a.repo.get_account().balance == before - 50000
+    confirmed = agent.confirm(response.pending_action.action_id, True, code)
+    assert confirmed.status == "confirmed" and agent.repo.get_account().balance == before - 5000
+    assert agent.confirm(response.pending_action.action_id, True).status == "confirmed"  # повтор не списывает дважды
+    assert agent.repo.get_account().balance == before - 5000
 
 
-def test_ambiguity_and_insufficient_funds():
-    a = make([Msg(calls=[tc("1", "find_counterparty", {"query": "Ромашка"})]),
-              Msg(calls=[tc("2", "ask_clarification", {"question": "Какую Ромашку?", "options": ["cp_001", "cp_002"]})])])
-    assert a.handle_chat(ChatRequest(session_id="t2", message="Подготовь платёж Ромашке на 10000")).status == "needs_clarification"
-    a = make([Msg(calls=[tc("1", "prepare_payment", {"counterparty_id": "cp_001", "amount": 900000, "purpose": "Тест платежа"})]),
-              Msg(content="Не хватает средств.")])
-    assert a.handle_chat(ChatRequest(session_id="t3", message="x")).status == "answer"
+def test_clarification_and_insufficient_funds():
+    agent = make([
+        Msg(calls=[tc("1", "find_counterparty", {"query": "Альфа"})]),
+        Msg(calls=[tc("2", "ask_clarification", {"question": "Какого контрагента вы имеете в виду?",
+                                                 "options": ["CP-001", "CP-002"]})]),
+    ])
+    response = agent.handle_chat(ChatRequest(session_id="t2", message="Подготовь платёж Альфе на 10000"))
+    assert response.status == "needs_clarification"
+    assert "уточн" in response.message.lower() or "контрагент" in response.message.lower()
+
+    agent = make([
+        Msg(calls=[tc("1", "prepare_payment", {"counterparty_id": "CP-001", "amount": 900000,
+                                               "purpose": "Тест платежа"})]),
+        Msg(content="Не хватает средств."),
+    ])
+    assert agent.handle_chat(ChatRequest(session_id="t3", message="x")).status == "answer"
 
 
 def test_bank_outage_handled():
-    s = Settings(_env_file=None, log_file="logs/test.jsonl")
-    a = BankAgent(FakeRouter([Msg(calls=[tc("1", "get_balance", {})]), Msg(content="Банк недоступен.")]),
-                  MockBankRepository(outage=True), build_registry(), PendingStore(60), s)
-    assert a.handle_chat(ChatRequest(session_id="t4", message="баланс")).status == "answer"
+    settings = Settings(_env_file=None, log_file="logs/test.jsonl")
+    agent = BankAgent(FakeRouter([]), MockBankRepository(outage=True), build_registry(), PendingStore(60), settings)
+    response = agent.handle_chat(ChatRequest(session_id="t4", message="баланс"))
+    assert response.status == "error" and "недоступ" in response.message.lower()

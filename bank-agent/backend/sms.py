@@ -51,7 +51,7 @@ class SmsService:
     def send_payment_code(self, phone: str, code: str, amount: Decimal | str | float,
                           counterparty: str) -> SmsDelivery:
         minutes = max(1, self.settings.sms_code_ttl_s // 60)
-        text = (f"Talk2Bank: код {code} для подтверждения платежа {_money(amount)} ₽ "
+        text = (f"Talk2Bank: код {code} для подтверждения платежа {_money(amount)} BYN "
                 f"получателю {counterparty}. Никому не сообщайте. Действует {minutes} мин.")
         masked = mask_phone(phone)
 

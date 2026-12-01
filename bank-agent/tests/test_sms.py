@@ -1,4 +1,4 @@
-"""Тесты SMS-подтверждения платежа."""
+"""Тесты SMS-подтверждения платежа на реальных данных VADAROD."""
 import pytest
 
 from backend.agent.core import BankAgent
@@ -10,7 +10,8 @@ from backend.llm.router import IntentResult
 from backend.phone import mask_phone, normalize_phone
 from backend.schemas import ChatRequest
 
-PHONE = "+79001234567"
+PHONE = "+375291234567"
+MASKED = "+37 ••• •••-45-67"
 
 
 class FakeRouter:
@@ -42,9 +43,10 @@ def wrong_code(code: str) -> str:
 
 
 def test_phone_normalization_and_masking():
-    assert normalize_phone("8 (900) 123-45-67") == PHONE
+    assert normalize_phone("+375 (29) 123-45-67") == PHONE
     assert normalize_phone("+375 29 111-22-33") == "+375291112233"
-    assert mask_phone(PHONE) == "+79 ••• •••-45-67"
+    assert normalize_phone("8 (900) 123-45-67") == "+79001234567"
+    assert mask_phone(PHONE) == MASKED
     with pytest.raises(ValueError):
         normalize_phone("не телефон")
 
@@ -52,11 +54,13 @@ def test_phone_normalization_and_masking():
 def test_payment_requires_sms_code_then_executes():
     agent = make_agent()
     before = agent.repo.get_account().balance
+    assert before == 24950
 
-    response = say(agent, "Оплати ромашке 5000")
+    response = say(agent, "Оплати альфе 5000")
     assert response.status == "needs_confirmation"
     action = response.pending_action
-    assert action and action.sms_required and action.phone_masked and action.sms_debug_code
+    assert action and action.sms_required and action.phone_masked == MASKED
+    assert action.sms_debug_code
     assert agent.repo.get_account().balance == before
 
     invalid = agent.confirm(action.action_id, True, wrong_code(action.sms_debug_code))
@@ -70,7 +74,7 @@ def test_payment_requires_sms_code_then_executes():
 
 def test_too_many_wrong_codes_cancel_payment():
     agent = make_agent(max_attempts=2)
-    action = say(agent, "Оплати ромашке 5000").pending_action
+    action = say(agent, "Оплати альфе 5000").pending_action
     bad = wrong_code(action.sms_debug_code)
 
     assert agent.confirm(action.action_id, True, bad).status == "invalid_code"
@@ -81,7 +85,7 @@ def test_too_many_wrong_codes_cancel_payment():
 
 def test_sms_code_can_be_sent_as_chat_message():
     agent = make_agent()
-    action = say(agent, "Оплати ромашке 5000").pending_action
+    action = say(agent, "Оплати альфе 5000").pending_action
 
     response = say(agent, "Да")
     assert response.status == "needs_confirmation" and "код" in response.message.lower()
@@ -92,7 +96,7 @@ def test_sms_code_can_be_sent_as_chat_message():
 
 def test_payment_without_phone_is_rejected():
     agent = make_agent(phone="")
-    response = say(agent, "Оплати ромашке 5000")
+    response = say(agent, "Оплати альфе 5000")
     assert response.status == "answer"
     assert "телефон" in response.message.lower()
     assert response.pending_action is None
@@ -102,7 +106,7 @@ def test_resend_invalidates_previous_code(monkeypatch):
     generated = iter([111111, 222222])
     monkeypatch.setattr("backend.agent.pending.secrets.randbelow", lambda _: next(generated))
     agent = make_agent(resend_cooldown_s=0)
-    action = say(agent, "Оплати ромашке 5000").pending_action
+    action = say(agent, "Оплати альфе 5000").pending_action
     assert action.sms_debug_code == "111111"
 
     resent = agent.resend_code(action.action_id)
@@ -116,7 +120,7 @@ def test_resend_invalidates_previous_code(monkeypatch):
 
 
 def test_pending_action_does_not_expose_full_phone():
-    action = say(make_agent(), "Оплати ромашке 5000").pending_action
+    action = say(make_agent(), "Оплати альфе 5000").pending_action
     payload = action.model_dump(mode="json")
     assert "phone" not in payload
-    assert payload["phone_masked"] == "+79 ••• •••-45-67"
+    assert payload["phone_masked"] == MASKED

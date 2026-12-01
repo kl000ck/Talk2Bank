@@ -5,9 +5,12 @@
   2. продолжение активной задачи (ответ на уточнение: получатель / сумма);
   3. платёжная команда — разбор правилами, 0 обращений к LLM (быстро и предсказуемо);
   4. валютные/граничные вопросы;
-  5. проверка области (LLM-классификатор только для первой нетипичной реплики);
-  6. остальное — цикл LLM с tool calling (поиск операций, аналитика и т.д.)."""
+  5. вопросы про баланс — ответ по данным счёта, 0 обращений к LLM;
+  6. запросы операций/выписки — разбор периода правилами и текстовый список, 0 обращений к LLM;
+  7. проверка области (LLM-классификатор только для первой нетипичной реплики);
+  8. остальное — цикл LLM с tool calling (сложная аналитика и т.д.)."""
 import json
+from datetime import date
 from decimal import Decimal
 
 from backend.agent import intent as nlu
@@ -25,8 +28,8 @@ from backend.schemas import (ChatRequest, ChatResponse, ConfirmResponse,
                              PendingAction, StepRecord)
 from backend.sms import SmsSendError, SmsService
 
-REFUSAL_SCOPE = ("Я помогаю с банковскими задачами ИП: баланс, операции, платежи, проверка средств. "
-                 "Например: «Оплати 35 000 за аренду» или «Покажи операции за месяц».")
+REFUSAL_SCOPE = ("Я помогаю с банковскими задачами бизнеса: баланс, операции, платежи, проверка средств. "
+                 "Например: «Оплати 1 250 BYN за товары» или «Покажи операции за месяц».")
 
 
 def _short(d: dict, n: int = 300) -> str:
@@ -45,7 +48,14 @@ def _assistant_dict(msg) -> dict:
 
 
 def _fmt(x: Decimal | float | str) -> str:
-    return f"{Decimal(str(x)):,.2f}".replace(",", " ").replace(".", ",") + " ₽"
+    return f"{Decimal(str(x)):,.2f}".replace(",", " ").replace(".", ",") + " BYN"
+
+
+def _fmt_date(value) -> str:
+    try:
+        return date.fromisoformat(str(value)).strftime("%d.%m.%Y")
+    except (TypeError, ValueError):
+        return str(value)
 
 
 def _wrap_short_reply(text: str, question: str) -> str:
@@ -116,11 +126,20 @@ class BankAgent:
             if cur:
                 return self._currency_answer(req, cur, ctx, steps, add, history, text)
 
-            if not self._in_scope(text, history, add):  # 5
+            if nlu.is_balance_question(text):  # 5
+                st.reset()
+                return self._balance_answer(req, ctx, steps, add, history, text)
+
+            tq = nlu.parse_transaction_query(text)  # 6
+            if tq:
+                st.reset()
+                return self._transactions_answer(req, tq, ctx, steps, add, history, text)
+
+            if not self._in_scope(text, history, add):  # 7
                 add("decision", "Запрос вне банковской области", ok=False)
                 return self._reply(req, "refused", REFUSAL_SCOPE, steps, history, text)
 
-            llm_text = text  # 6
+            llm_text = text  # 8
             if st.awaiting == "llm_question":
                 llm_text = _wrap_short_reply(text, st.question)
             st.reset()
@@ -152,10 +171,13 @@ class BankAgent:
     def _start_payment(self, req, st, pi, ctx, steps, add, history, text) -> ChatResponse:
         add("decision", "Платёж распознан правилами (LLM не потребовался)", amount=str(pi.amount),
             recipient=pi.recipient, purpose=pi.purpose)
-        if pi.currency and pi.currency != "RUB":
+        account_currency = self.repo.get_account().currency
+        if pi.currency and pi.currency != account_currency:
             st.reset()
-            return self._reply(req, "answer", f"Счёт ведётся в рублях (RUB), платежи в {nlu.CUR_NAME[pi.currency]} "
-                               "недоступны. Могу подготовить платёж в рублях — назовите сумму в ₽.",
+            return self._reply(req, "answer",
+                               f"Счёт ведётся в {nlu.CUR_NAME[account_currency]}, платежи в "
+                               f"{nlu.CUR_NAME[pi.currency]} недоступны. Могу подготовить платёж в "
+                               f"{account_currency} — назовите сумму в белорусских рублях.",
                                steps, history, text)
         st.reset()
         st.slots = PaymentSlots(amount=pi.amount, recipient_query=pi.recipient, purpose=pi.purpose,
@@ -217,6 +239,7 @@ class BankAgent:
         if nlu.parse_payment(text):  # новая платёжная команда важнее старой задачи
             st.reset()
             return None
+        informational = nlu.is_balance_question(text) or bool(nlu.parse_transaction_query(text))
         s = st.slots
         if st.awaiting == "amount":
             amt = nlu.parse_amount(text)
@@ -224,7 +247,13 @@ class BankAgent:
                 s.amount = amt[0]
                 add("decision", "Сумма уточнена пользователем", amount=str(s.amount))
                 return self._advance(req, st, ctx, steps, add, history, text)
+            if informational:  # вопрос про баланс/операции важнее незавершённого платежа
+                st.reset()
+                return None
         else:  # recipient
+            if informational:
+                st.reset()
+                return None
             chosen = self._match_option(st.options, text)
             if chosen is None and nlu.is_yes(text) and len(st.options) == 1:
                 chosen = st.options[0]
@@ -246,7 +275,7 @@ class BankAgent:
         if st.attempts >= 2:  # не зацикливаемся
             st.reset()
             return self._reply(req, "answer", "Не получилось разобрать ответ, платёж не подготовлен. "
-                               "Напишите команду целиком, например: «Оплати ООО Ромашка 20 000 за материалы».",
+                               "Напишите команду целиком, например: «Оплати ООО Альфа 2 000 BYN за материалы».",
                                steps, history, text)
         q = "Укажите сумму платежа числом, например 20 000." if st.awaiting == "amount" else \
             "Не понял, какого получателя вы имеете в виду. Назовите его ещё раз или выберите номер из списка."
@@ -339,12 +368,78 @@ class BankAgent:
 
     # ============================================================ валюта
     def _currency_answer(self, req, cur, ctx, steps, add, history, text) -> ChatResponse:
-        add("decision", f"Вопрос про валюту {cur}: у ИП только рублёвый счёт")
-        bal = self._tool(ctx, add, "get_balance", {}).data["balance"]
-        return self._reply(req, "answer", f"Счёт ведётся в рублях РФ (RUB), счёта в {nlu.CUR_NAME[cur]} у вас нет. "
+        acc = self._tool(ctx, add, "get_balance", {}).data
+        account_currency, bal = acc["currency"], acc["balance"]
+        if cur == account_currency:
+            add("decision", f"Вопрос про валюту счёта {cur}")
+            return self._reply(req, "answer", f"Счёт ведётся в {nlu.CUR_NAME[cur]}. Остаток: {_fmt(bal)}.",
+                               steps, history, text)
+        add("decision", f"Вопрос про валюту {cur}: счёт только в {account_currency}")
+        return self._reply(req, "answer",
+                           f"Счёт ведётся в {nlu.CUR_NAME[account_currency]}, счёта в {nlu.CUR_NAME[cur]} у вас нет. "
                            f"Остаток: {_fmt(bal)}. Точно пересчитать не могу: у меня нет источника курсов. "
                            "Назовите курс — посчитаю, либо смотрите курс в банковском приложении.",
                            steps, history, text)
+
+    # ============================================================ баланс
+    def _balance_answer(self, req, ctx, steps, add, history, text) -> ChatResponse:
+        """Детерминированный ответ на вопрос об остатке: модель не может «изобрести» вызов функции."""
+        acc = self._tool(ctx, add, "get_balance", {}).data
+        add("decision", "Вопрос про баланс: ответ построен по данным счёта")
+        lines = [f"Баланс счёта: {_fmt(acc['balance'])}.", "",
+                 f"• Владелец: {acc['owner']}",
+                 f"• Счёт: {acc['number']}"]
+        if acc.get("bank_name"):
+            bic = f" (БИК {acc['bic']})" if acc.get("bic") else ""
+            lines.append(f"• Банк: {acc['bank_name']}{bic}")
+        return self._reply(req, "answer", "\n".join(lines), steps, history, text)
+
+    # ============================================================ операции
+    def _transactions_answer(self, req, tq: nlu.TransactionQuery, ctx, steps, add, history,
+                             text) -> ChatResponse:
+        """Детерминированная выписка: период разобран правилами, список и итоги — из банка."""
+        args: dict = {"direction": tq.direction}
+        if tq.date_from:
+            args["date_from"] = tq.date_from.isoformat()
+        if tq.date_to:
+            args["date_to"] = tq.date_to.isoformat()
+        counterparty_name = None
+        if tq.counterparty_query:
+            found = self._tool(ctx, add, "find_counterparty", {"query": tq.counterparty_query}).data
+            if found["best"]:
+                counterparty_name = found["best"]["name"]
+                args["counterparty_query"] = counterparty_name
+            elif not found["ambiguous"]:
+                add("decision", f"Контрагент «{tq.counterparty_query}» не найден", ok=False)
+                return self._reply(req, "answer",
+                                   f"Контрагент «{tq.counterparty_query}» не найден среди ваших контрагентов. "
+                                   "Уточните название.", steps, history, text)
+            else:
+                args["counterparty_query"] = tq.counterparty_query
+        data = self._tool(ctx, add, "search_transactions", args).data
+        kind = {"in": "Поступления", "out": "Списания", "any": "Операции"}[tq.direction]
+        if tq.date_from and tq.date_to:
+            period = (f"за {_fmt_date(tq.date_from)}" if tq.date_from == tq.date_to else
+                      f"за {_fmt_date(tq.date_from)} — {_fmt_date(tq.date_to)}")
+        else:
+            period = "за всё время"
+        subject = f" по контрагенту {counterparty_name}" if counterparty_name else ""
+        add("decision", "Запрос операций разобран правилами (LLM не потребовался)",
+            period=period, direction=tq.direction, found=data["count"], counterparty=counterparty_name)
+        if not data["count"]:
+            return self._reply(req, "answer", f"{kind}{subject} {period}: не найдено.", steps, history, text)
+        lines = [f"{kind}{subject} {period}: {data['count']}.", ""]
+        for tx in data["transactions"]:
+            amount = Decimal(str(tx["amount"]))
+            label, sign = ("поступление", "+") if amount > 0 else ("списание", "−")
+            lines.append(f"• {_fmt_date(tx['date'])}, {label} — {tx['counterparty_name']} — "
+                         f"{sign}{_fmt(abs(amount))}")
+            lines.append(f"  {tx['purpose']}")
+        total_in, total_out = Decimal(data["total_in"]), abs(Decimal(data["total_out"]))
+        lines += ["", f"Итого: поступления {_fmt(total_in)}, списания {_fmt(total_out)}."]
+        if data["count"] > len(data["transactions"]):
+            lines.append(f"Показаны первые {len(data['transactions'])} из {data['count']}.")
+        return self._reply(req, "answer", "\n".join(lines), steps, history, text)
 
     # ============================================================ область
     def _in_scope(self, text: str, history: list[dict], add) -> bool:
@@ -409,7 +504,7 @@ class BankAgent:
         d = a.draft
         s = st.slots
         lines = ["Я подготовил платёж. Он ещё НЕ проведён — подтвердите:", "",
-                 f"• Получатель: {d.counterparty.name} (ИНН {d.counterparty.inn})",
+                 f"• Получатель: {d.counterparty.name} (УНП {d.counterparty.inn})",
                  f"• Сумма: {_fmt(d.amount)}", f"• Назначение: {d.purpose}",
                  f"• Баланс: {_fmt(d.balance_before)} → {_fmt(d.balance_after)}"]
         if s.note:

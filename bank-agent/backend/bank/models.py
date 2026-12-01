@@ -17,8 +17,12 @@ class Account(BaseModel):
     account_id: str
     owner: str
     number: str
-    currency: str = "RUB"
+    currency: str = "BYN"
     balance: Decimal
+    client_id: str | None = None
+    client_unp: str | None = None
+    bank_name: str | None = None
+    bic: str | None = None
 
 
 class Counterparty(BaseModel):
@@ -46,7 +50,7 @@ class PaymentDraft(BaseModel):
     from_account_id: str
     counterparty: Counterparty
     amount: Decimal = Field(gt=0)
-    currency: str = "RUB"
+    currency: str = "BYN"
     purpose: str
     balance_before: Decimal
     balance_after: Decimal

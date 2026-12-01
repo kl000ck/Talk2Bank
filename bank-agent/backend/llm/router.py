@@ -1,7 +1,8 @@
 """Маршрутизатор моделей.
 Роли:
   * внешняя модель   — оркестратор: tool calling и сложные цепочки;
-  * локальная модель — быстрый классификатор запросов + резервный оркестратор при сбое внешней.
+  * локальная модель — классификатор + полноценный оркестратор (local_first) или фолбэк.
+Порядок задаётся MODEL_PRIORITY=external_first|local_first.
 Оба клиента используют OpenAI-совместимый API."""
 import json
 import re
@@ -57,22 +58,43 @@ class ModelRouter:
                   tool_calls=len(msg.tool_calls or []))
         return msg
 
+    # ---------- порядок моделей ----------
+    def candidates(self) -> list[tuple[str, OpenAI, str]]:
+        """Доступные модели в порядке приоритета: (label, client, model_name)."""
+        external = ("external", self.external, self.s.external_model) if self.external else None
+        local = ("local", self.local, self.s.local_model) if self.local else None
+        ordered = (local, external) if self.s.model_priority == "local_first" else (external, local)
+        return [item for item in ordered if item[1] is not None]
+
+    def primary_label(self) -> str | None:
+        candidates = self.candidates()
+        return candidates[0][0] if candidates else None
+
     # ---------- оркестрация с фолбэком ----------
-    def orchestrate(self, messages: list[dict], tools: list[dict]) -> tuple[Any, str]:
-        """Возвращает (message, label). Сначала внешняя модель, при ошибке — локальная."""
-        if self.external:
-            try:
-                return self._call(self.external, self.s.external_model, "external", messages, tools), "external"
-            except openai.OpenAIError as e:
-                log_event("model_error", level=40, model="external", error=type(e).__name__, detail=str(e)[:300])
-        else:
+    def orchestrate(self, messages: list[dict], tools: list[dict],
+                    local_messages: list[dict] | None = None) -> tuple[Any, str]:
+        """Возвращает (message, label). Порядок — MODEL_PRIORITY, при ошибке — вторая модель.
+
+        `local_messages` — вариант системного промпта с правилами для локальной модели;
+        он применяется только при вызове local, включая фолбэк после ошибки внешней.
+        """
+        candidates = self.candidates()
+        if not candidates:
+            log_event("model_skipped", level=30, model="all", reason="no models configured")
+            raise LLMUnavailableError("Ни внешняя, ни локальная модель не настроены.")
+        if self.external is None and self.local is not None:
             log_event("model_skipped", level=30, model="external", reason="no EXTERNAL_API_KEY")
-        if self.local:
+
+        for index, (label, client, model) in enumerate(candidates):
+            if index:
+                log_event("model_switch", level=30,
+                          from_model=candidates[index - 1][0], to_model=label)
+            msgs = local_messages if label == "local" and local_messages is not None else messages
             try:
-                log_event("model_switch", level=30, from_model="external", to_model="local")
-                return self._call(self.local, self.s.local_model, "local", messages, tools), "local"
+                return self._call(client, model, label, msgs, tools), label
             except openai.OpenAIError as e:
-                log_event("model_error", level=40, model="local", error=type(e).__name__, detail=str(e)[:300])
+                log_event("model_error", level=40, model=label, error=type(e).__name__,
+                          detail=str(e)[:300])
         raise LLMUnavailableError("Ни внешняя, ни локальная модель недоступны.")
 
     # ---------- классификатор (локальная модель, при сбое — внешняя, затем эвристика) ----------
@@ -92,7 +114,7 @@ class ModelRouter:
         return IntentResult(intent="other_banking", safe=True, source="fallback")
 
     def health(self, deep: bool = False) -> dict[str, Any]:
-        out: dict[str, Any] = {}
+        out: dict[str, Any] = {"priority": self.s.model_priority}
         for label, client in (("external", self.external), ("local", self.local)):
             if client is None:
                 out[label] = "not_configured"
