@@ -460,7 +460,19 @@ class BankAgent:
             view = history[:]
             view[u_idx] = {"role": "user", "content": llm_text}
             messages = [{"role": "system", "content": system_prompt()}, *view[-self.s.history_max_messages:]]
-            msg, model = self.router.orchestrate(messages, self.registry.schemas())
+            local_messages = [{"role": "system", "content": system_prompt(local=True)},
+                              *view[-self.s.history_max_messages:]]
+            # Сохраняем совместимость с простыми router-адаптерами/тестовыми
+            # реализациями старого интерфейса (messages, tools), не отказываясь
+            # от отдельного prompt для полноценного local orchestration.
+            try:
+                msg, model = self.router.orchestrate(
+                    messages, self.registry.schemas(), local_messages=local_messages
+                )
+            except TypeError as exc:
+                if "local_messages" not in str(exc):
+                    raise
+                msg, model = self.router.orchestrate(messages, self.registry.schemas())
             add("model_call", "Модель выбрала действие" if msg.tool_calls else "Модель сформировала ответ", model=model)
             if not msg.tool_calls:
                 text = msg.content or "Не удалось сформировать ответ."

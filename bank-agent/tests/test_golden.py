@@ -103,6 +103,13 @@ def test_no_after_period_question_means_skip_period():
     assert "по умолчанию" in last_user and "Указать период аренды?" in last_user
 
 
+def test_prepare_payment_without_details_starts_safe_slot_flow():
+    response = say(agent(), "Подготовь платёж")
+    assert response.status == "needs_clarification"
+    assert "кому" in response.message.lower()
+    assert response.pending_action is None
+
+
 def test_bare_yes_continues_llm_question_context():
     a = agent([Msg(content="ok")])
     a.states["s"] = SessionState(awaiting="llm_question", question="Показать за прошлый месяц?")

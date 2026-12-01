@@ -368,6 +368,8 @@ def parse_amount(text: str) -> tuple[Decimal, str] | None:
 _PAY_EXACT = {"оплати", "оплатить", "оплатите", "заплати", "заплатить", "заплатите", "проплати", "проплатить",
               "переведи", "перевести", "переведите", "перечисли", "перечислить", "отправь", "погаси", "погасить"}
 _PAY_AMBIGUOUS = {"переведи", "перевести", "переведите"}  # могут значить «translate» — нужна сумма
+_PREPARE_ONLY = {"подготовь", "подготовить", "подготовьте", "сформируй", "сформировать", "сформируйте",
+                 "оформи", "оформить", "оформите", "создай", "создать", "создайте"}
 _FUNDS_Q = ("хватит", "хватает", "достаточно ли", "смогу ли", "можно ли", "получится ли")
 _STOP = {"мне", "пожалуйста", "плиз", "срочно", "нужно", "надо", "хочу", "можешь", "можно", "давай", "рублей",
          "рубля", "рубль", "руб", "р", "на", "для", "в", "пользу", "от", "компании", "фирме", "фирму",
@@ -399,6 +401,14 @@ def parse_payment(text: str) -> PaymentIntent | None:
     low = text.lower()
     orig = re.findall(r"[a-zа-яё0-9]+", low)
     toks = [t.replace("ё", "е") for t in orig]
+    # Кнопка/команда «Подготовь платёж» без реквизитов должна запускать
+    # безопасный слот-флоу и запросить получателя, а не отправляться в LLM.
+    if any(t in _PREPARE_ONLY for t in toks) and not parse_amount(text):
+        meaningful = [t for t in toks if t not in _PREPARE_ONLY and t not in _STOP]
+        if not meaningful:
+            return PaymentIntent(amount=None, recipient=None, purpose=None)
+    # Подготовка без реквизитов обрабатывается выше; полноценные формулировки
+    # с «подготовь» оставляем прежнему LLM-flow, чтобы не менять его контракт.
     verbs = [t for t in toks if _is_pay_token(t)]
     if not verbs or any(k in norm(text) for k in _FUNDS_Q):
         return None
@@ -413,7 +423,8 @@ def parse_payment(text: str) -> PaymentIntent | None:
     purp_idx = range(idx + 1, len(toks)) if idx is not None else range(0)
 
     def junk(t: str) -> bool:
-        return t in raw_toks or _is_num_word(t) or t.startswith(_UNIT_WORDS) or t in _STOP or _is_pay_token(t)
+        return (t in raw_toks or _is_num_word(t) or t.startswith(_UNIT_WORDS) or t in _STOP
+                or _is_pay_token(t))
 
     rec = " ".join(t for t in head if not junk(t) and not t.isdigit())
     p_orig = [orig[i] for i in purp_idx if not (toks[i] in raw_toks or _is_num_word(toks[i])

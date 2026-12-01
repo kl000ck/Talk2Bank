@@ -7,12 +7,15 @@
 import json
 import re
 import time
+import uuid
+from types import SimpleNamespace
 from typing import Any, Literal
 
 import openai
 from openai import OpenAI
 from pydantic import BaseModel
 
+from backend.agent.pseudo import extract_pseudo_calls
 from backend.config import Settings
 from backend.logging_setup import log_event
 
@@ -25,6 +28,44 @@ class IntentResult(BaseModel):
     intent: Literal["balance", "transactions", "payment", "other_banking", "off_topic", "unsafe"] = "other_banking"
     safe: bool = True
     source: str = "model"
+
+
+def _tool_message(calls: list[tuple[str, dict[str, Any]]]) -> Any:
+    """Создаёт OpenAI-compatible assistant message для repaired calls."""
+    tool_calls = [
+        SimpleNamespace(
+            id=f"local-repair-{uuid.uuid4().hex}",
+            type="function",
+            function=SimpleNamespace(name=name, arguments=json.dumps(arguments, ensure_ascii=False)),
+        )
+        for name, arguments in calls
+    ]
+    return SimpleNamespace(content=None, tool_calls=tool_calls)
+
+
+def repair_local_tool_call(content: str | None) -> Any | None:
+    """Восстанавливает частые текстовые tool calls небольших локальных моделей.
+
+    Некоторые OpenAI-compatible локальные модели знают описание функций, но
+    возвращают ``getBalance()`` или JSON внутри ``<tool_call>`` вместо native
+    ``tool_calls``. Ремонт ограничен известными именами из реестра и поэтому
+    не позволяет модели выполнить неизвестную или произвольную функцию.
+    """
+    text = (content or "").strip()
+    if not text:
+        return None
+
+    calls = extract_pseudo_calls(text)
+    # ``arguments is None`` означает, что аргументы были переданы, но не
+    # разобраны (например, ``getBalance(not-json)``); такой вызов нельзя
+    # превращать в безаргументный инструмент.
+    known_calls = [call for call in calls if call.known and call.arguments is not None]
+    if not known_calls:
+        return None
+    return _tool_message([
+        (call.name, call.arguments or {})
+        for call in known_calls
+    ])
 
 
 CLASSIFIER_PROMPT = (
@@ -85,13 +126,23 @@ class ModelRouter:
         if self.external is None and self.local is not None:
             log_event("model_skipped", level=30, model="external", reason="no EXTERNAL_API_KEY")
 
+        repair_count = 0
         for index, (label, client, model) in enumerate(candidates):
             if index:
                 log_event("model_switch", level=30,
                           from_model=candidates[index - 1][0], to_model=label)
             msgs = local_messages if label == "local" and local_messages is not None else messages
             try:
-                return self._call(client, model, label, msgs, tools), label
+                msg = self._call(client, model, label, msgs, tools)
+                if (label == "local" and self.s.tool_call_repair
+                        and repair_count < self.s.tool_call_repair_max
+                        and not msg.tool_calls):
+                    repaired = repair_local_tool_call(msg.content)
+                    if repaired is not None:
+                        repair_count += 1
+                        log_event("tool_call_repaired", model="local", content=(msg.content or "")[:300])
+                        msg = repaired
+                return msg, label
             except openai.OpenAIError as e:
                 log_event("model_error", level=40, model=label, error=type(e).__name__,
                           detail=str(e)[:300])

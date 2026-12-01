@@ -97,7 +97,9 @@ def _key(name: str) -> str:
     for suffix in ("tool", "function", "call"):
         if value.endswith(suffix) and len(value) > len(suffix):
             value = value[: -len(suffix)]
-    return value
+    # Таблицы канонических имён и алиасов используют ключи без разделителей:
+    # getBalance, get_balance и functions.get_balance должны совпадать.
+    return value.replace("_", "")
 
 
 def normalize_tool_name(name: str) -> str | None:
