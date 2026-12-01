@@ -60,10 +60,6 @@ class Settings(BaseSettings):
     test_mode_top_up_key: str = ""
     test_mode_max_top_up_amount: float = 10_000_000.0
 
-    # --- Frontend ---
-    backend_url: str = "http://localhost:8000"
-
-
 @lru_cache
 def get_settings() -> Settings:
     return Settings()

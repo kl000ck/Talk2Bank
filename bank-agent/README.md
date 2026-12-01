@@ -97,7 +97,6 @@ ollama serve
 | Файл | Назначение |
 |---|---|
 | `frontend/` | Адаптивный dashboard: темы, auth, настройки, поиск операций, чат и подтверждение платежей |
-| `app.py` | Старый Streamlit-клиент; основной интерфейс — `frontend/`, запуск через `start.bat` его не использует |
 | `backend/main.py` | FastAPI: auth, `/account`, `/transactions`, `/analytics`, `/chat`, `/confirm-action`, `/confirm-action/resend`, `/auth/phone`, `/health`, `/logs` |
 | `backend/auth.py` | Регистрация, вход, PBKDF2-пароли, телефон для SMS и HttpOnly-сессии в SQLite |
 | `backend/phone.py` | Нормализация и маскирование телефонных номеров |

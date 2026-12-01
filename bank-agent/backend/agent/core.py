@@ -424,10 +424,12 @@ class BankAgent:
         else:
             period = "за всё время"
         subject = f" по контрагенту {counterparty_name}" if counterparty_name else ""
-        add("decision", "Запрос операций разобран правилами (LLM не потребовался)",
+        add("decision", "Запрос операций разобран правилами; найдено 0 операций" if not data["count"]
+            else "Запрос операций разобран правилами (LLM не потребовался)",
             period=period, direction=tq.direction, found=data["count"], counterparty=counterparty_name)
         if not data["count"]:
-            return self._reply(req, "answer", f"{kind}{subject} {period}: не найдено.", steps, history, text)
+            return self._empty_transactions_answer(req, tq, period, kind, subject, ctx,
+                                                   steps, add, history, text)
         lines = [f"{kind}{subject} {period}: {data['count']}.", ""]
         for tx in data["transactions"]:
             amount = Decimal(str(tx["amount"]))
@@ -440,6 +442,53 @@ class BankAgent:
         if data["count"] > len(data["transactions"]):
             lines.append(f"Показаны первые {len(data['transactions'])} из {data['count']}.")
         return self._reply(req, "answer", "\n".join(lines), steps, history, text)
+
+    def _empty_transactions_answer(self, req, tq: nlu.TransactionQuery, period: str,
+                                    kind: str, subject: str, ctx, steps, add, history,
+                                    text: str) -> ChatResponse:
+        """Просит LLM сформулировать следующий шаг после пустой выборки.
+
+        Сам факт отсутствия операций уже получен детерминированно из банка.
+        Модель отвечает только за естественную формулировку альтернатив и не
+        получает возможности выполнить банковский инструмент в этом шаге.
+        """
+        fallback = (f"{kind}{subject} {period}: не найдено.\n\n"
+                    "Попробуйте указать другой период, показать операции за последние 90 дней "
+                    "или выполнить поиск без ограничения по периоду.")
+        prompt = (
+            "Банковский поиск завершён, но результат пуст. Сформулируй короткий ответ на русском. "
+            "Сообщи пользователю, что операции не найдены, и предложи 2–3 конкретные альтернативы: "
+            "другой период, последние 90 дней или поиск за всё время. "
+            "Не выдумывай операции, суммы и даты. Не называй инструменты и не выполняй новые действия.\n\n"
+            f"Тип результата: {kind}. Период: {period}. Контрагент: {subject or 'не задан'}. "
+            f"Направление: {tq.direction}. Исходный запрос пользователя: {text}"
+        )
+        messages = [{"role": "system", "content": system_prompt()},
+                    {"role": "user", "content": prompt}]
+        local_messages = [{"role": "system", "content": system_prompt(local=True)},
+                          {"role": "user", "content": prompt}]
+        try:
+            try:
+                msg, model = self.router.orchestrate(messages, [], local_messages=local_messages)
+            except TypeError as exc:
+                if "local_messages" not in str(exc):
+                    raise
+                msg, model = self.router.orchestrate(messages, [])
+            add("model_call", "LLM сформулировала альтернативы для пустого результата", model=model)
+            if msg.tool_calls or not (msg.content or "").strip():
+                return self._reply(req, "answer", fallback, steps, history, text)
+            response_text = msg.content.strip()
+            history.append({"role": "user", "content": text})
+            history.append({"role": "assistant", "content": response_text})
+            add("decision", "Пользователю предложены альтернативы поиска")
+            return self._resp(req, "answer", response_text, steps)
+        except Exception as exc:
+            # Пустой результат не должен превращаться в ошибку из-за модели:
+            # пользователю всё равно выдаётся честный и полезный fallback.
+            if not isinstance(exc, LLMUnavailableError):
+                log_event("empty_result_llm_fallback", level=30, error=type(exc).__name__)
+            add("decision", "LLM недоступна: использована стандартная подсказка", ok=False)
+            return self._reply(req, "answer", fallback, steps, history, text)
 
     # ============================================================ область
     def _in_scope(self, text: str, history: list[dict], add) -> bool:
