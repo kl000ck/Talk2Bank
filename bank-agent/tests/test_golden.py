@@ -126,6 +126,10 @@ def test_balance_question_answered_without_llm(phrase):
     assert r.status == "answer"
     assert "24 950,00 BYN" in r.message and "Васин" in r.message and "BPSBBY2X" in r.message
     assert a.router.seen == []      # модель не вызывалась и не могла написать getBalance()
+    tool_step = next(step for step in r.steps if step.kind == "tool_call")
+    assert tool_step.title == "get_balance"
+    assert tool_step.detail["result"]
+    assert "balance" in tool_step.detail["result"]
 
 
 @pytest.mark.parametrize("phrase", ["Покажи баланс", "Какой остаток", "Сколько у меня денег",

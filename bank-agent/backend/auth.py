@@ -250,13 +250,18 @@ class AuthStore:
             )
 
     def display_chat_history(self, user_id: int, session_id: str) -> list[dict]:
-        """Возвращает только пользовательские и финальные ответы для UI."""
+        """Возвращает сообщения и трассировку финальных ответов для UI."""
         history = self.load_chat_history(user_id, session_id)
-        return [
-            {"role": message["role"], "content": message.get("content")}
-            for message in history
-            if message.get("role") in {"user", "assistant"} and message.get("content")
-        ]
+        visible = []
+        for message in history:
+            if message.get("role") not in {"user", "assistant"} or not message.get("content"):
+                continue
+            item = {"role": message["role"], "content": message.get("content")}
+            if message["role"] == "assistant":
+                item["steps"] = message.get("steps", [])
+                item["explanation"] = message.get("explanation", "")
+            visible.append(item)
+        return visible
 
 
 def set_session_cookie(response: Response, token: str) -> None:

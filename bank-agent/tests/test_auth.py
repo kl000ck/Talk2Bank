@@ -59,3 +59,22 @@ def test_session_expires_and_is_deleted(tmp_path: Path):
     assert store.user_by_token(token)["username"] == "owner"
     store.delete_session(token)
     assert store.user_by_token(token) is None
+
+
+def test_chat_history_preserves_trace_details_for_assistant_messages(tmp_path: Path):
+    store = make_store(tmp_path)
+    user = store.register(registration())
+    history = [
+        {"role": "user", "content": "Покажи баланс"},
+        {"role": "tool", "content": "служебный результат"},
+        {"role": "assistant", "content": "Баланс: 100 BYN.",
+         "steps": [{"index": 1, "kind": "tool_call", "title": "get_balance",
+                    "detail": {"result": "balance=100"}, "ok": True}],
+         "explanation": "Ответ построен по данным счёта."},
+    ]
+    store.save_chat_history(user["id"], "session", history)
+
+    visible = store.display_chat_history(user["id"], "session")
+    assert len(visible) == 2
+    assert visible[1]["steps"][0]["detail"]["result"]
+    assert visible[1]["explanation"] == "Ответ построен по данным счёта."

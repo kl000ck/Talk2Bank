@@ -489,7 +489,64 @@ function openAssistant() {
 function closeAssistant() {
   $("#chatDrawer").classList.remove("open");
 }
-function appendMessage(role, text, steps = []) {
+const stepKindNames = {
+  classify: "Классификация запроса",
+  model_call: "Обращение к модели",
+  tool_call: "Запрос к банковскому сервису",
+  decision: "Решение агента",
+  error: "Ошибка",
+};
+const stepDetailNames = {
+  args: "Параметры запроса",
+  result: "Ответ сервиса",
+  period: "Период",
+  direction: "Направление",
+  found: "Найдено операций",
+  count: "Количество",
+  amount: "Сумма",
+  recipient: "Получатель",
+  purpose: "Назначение",
+  counterparty: "Контрагент",
+  source: "Источник",
+  options: "Варианты",
+  action_id: "Идентификатор действия",
+  error: "Ошибка",
+};
+function stepValue(value) {
+  let parsed = value;
+  if (typeof value === "string") {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      parsed = value;
+    }
+  }
+  if (parsed && typeof parsed === "object") {
+    return `<pre>${escapeHtml(JSON.stringify(parsed, null, 2))}</pre>`;
+  }
+  return `<span>${escapeHtml(parsed)}</span>`;
+}
+function renderStepDetail(detail = {}) {
+  const entries = Object.entries(detail);
+  if (!entries.length) return "";
+  return `<div class="step-details">${entries
+    .map(
+      ([key, value]) =>
+        `<div class="step-detail-row"><b>${escapeHtml(stepDetailNames[key] || key)}</b><div>${stepValue(value)}</div></div>`,
+    )
+    .join("")}</div>`;
+}
+function renderStep(step) {
+  const status = step.ok ? "✓" : "!";
+  const kind = stepKindNames[step.kind] || step.kind || "Шаг";
+  const model = step.model ? `<span class="step-model">${escapeHtml(step.model)}</span>` : "";
+  return `<details class="trace-step ${step.ok ? "" : "failed"}"><summary><span class="step-status">${status}</span><span class="step-index">${step.index}.</span><span class="step-title">${escapeHtml(step.title)}</span><span class="step-kind">${escapeHtml(kind)}</span>${model}</summary>${renderStepDetail(step.detail)}</details>`;
+}
+function renderExplanation(explanation) {
+  if (!explanation) return "";
+  return `<details class="trace-explanation"><summary>Объяснение решения</summary><div>${escapeHtml(explanation).replace(/\n/g, "<br>")}</div></details>`;
+}
+function appendMessage(role, text, steps = [], explanation = "") {
   const box = document.createElement("div");
   box.className = `chat-message ${role}`;
   const avatar =
@@ -497,17 +554,10 @@ function appendMessage(role, text, steps = []) {
       ? '<div class="message-avatar">✦</div>'
       : '<div class="message-avatar"></div>';
   const extra = steps.length
-    ? `<button class="steps-toggle">Цепочка шагов · ${steps.length} ›</button><div class="step-list" hidden>${steps.map((step) => `<div>${step.ok ? "✓" : "!"} ${escapeHtml(step.title)}</div>`).join("")}</div>`
+    ? `<details class="trace-chain"><summary>Цепочка шагов · ${steps.length}</summary><div class="step-list">${steps.map(renderStep).join("")}</div></details>`
     : "";
-  box.innerHTML = `${avatar}<div><span class="message-time">${role === "user" ? "сейчас" : "только что"}</span><p>${escapeHtml(text).replace(/\n/g, "<br>")}</p>${extra}</div>`;
+  box.innerHTML = `${avatar}<div><span class="message-time">${role === "user" ? "сейчас" : "только что"}</span><p>${escapeHtml(text).replace(/\n/g, "<br>")}</p>${extra}${renderExplanation(explanation)}</div>`;
   $("#chatMessages").append(box);
-  box.querySelector(".steps-toggle")?.addEventListener("click", (event) => {
-    const list = event.currentTarget.nextElementSibling;
-    list.hidden = !list.hidden;
-    event.currentTarget.textContent = list.hidden
-      ? `Цепочка шагов · ${steps.length} ›`
-      : `Цепочка шагов · ${steps.length} ⌄`;
-  });
   $("#chatMessages").scrollTop = $("#chatMessages").scrollHeight;
 }
 async function loadChatHistory() {
@@ -519,10 +569,12 @@ async function loadChatHistory() {
     container
       .querySelectorAll(".chat-message:not(:first-child)")
       .forEach((message) => message.remove());
-    result.messages.forEach((message) =>
+     result.messages.forEach((message) =>
       appendMessage(
         message.role === "user" ? "user" : "assistant",
         message.content,
+        message.steps || [],
+        message.explanation || "",
       ),
     );
   } catch {
@@ -575,7 +627,7 @@ async function sendPrompt(prompt) {
       body: JSON.stringify({ session_id: state.sessionId, message: prompt }),
     });
     typing.remove();
-    appendMessage("assistant", data.message, data.steps);
+    appendMessage("assistant", data.message, data.steps, data.explanation);
     if (data.resolved_action) {
       // «нет» или SMS-код напечатаны в чате
       const resolvedStatus = data.resolved_action.status;

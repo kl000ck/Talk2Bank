@@ -1286,6 +1286,114 @@ kbd {
   border-left: 1px solid var(--line);
   padding-left: 10px;
 }
+.trace-chain,
+.trace-explanation {
+  margin-top: 7px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.trace-chain > summary,
+.trace-explanation > summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 7px 0;
+  color: var(--muted);
+}
+.trace-chain > summary::-webkit-details-marker,
+.trace-explanation > summary::-webkit-details-marker,
+.trace-step > summary::-webkit-details-marker {
+  display: none;
+}
+.trace-chain > summary::before,
+.trace-explanation > summary::before {
+  content: "›";
+  display: inline-block;
+  margin-right: 5px;
+  transition: transform 0.2s ease;
+}
+.trace-chain[open] > summary::before,
+.trace-explanation[open] > summary::before {
+  transform: rotate(90deg);
+}
+.trace-step {
+  border-bottom: 1px solid var(--line);
+  padding: 2px 0;
+}
+.trace-step:last-child {
+  border-bottom: 0;
+}
+.trace-step > summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  list-style: none;
+  padding: 7px 0;
+}
+.step-status {
+  width: 14px;
+  color: #41966a;
+  font-weight: 700;
+}
+.trace-step.failed .step-status {
+  color: #c65a55;
+}
+.step-index {
+  color: #aaa;
+}
+.step-title {
+  color: var(--ink);
+  font-weight: 600;
+}
+.step-kind,
+.step-model {
+  margin-left: auto;
+  color: #aaa;
+  font-size: 9px;
+  white-space: nowrap;
+}
+.step-model {
+  margin-left: 4px;
+  color: var(--muted);
+}
+.step-details {
+  margin: 0 0 8px 19px;
+  border-left: 1px solid var(--line);
+  padding-left: 10px;
+}
+.step-detail-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 125px) minmax(0, 1fr);
+  gap: 8px;
+  padding: 4px 0;
+  line-height: 1.4;
+}
+.step-detail-row b {
+  color: var(--muted);
+  font-weight: 500;
+}
+.step-detail-row span {
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.step-detail-row pre {
+  max-height: 220px;
+  overflow: auto;
+  margin: 0;
+  padding: 7px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font: 9px/1.45 "DM Mono", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.trace-explanation > div {
+  border-left: 1px solid var(--line);
+  padding: 0 0 7px 10px;
+  line-height: 1.5;
+}
 .pending-card {
   border: 1px solid var(--line);
   border-radius: 14px;
