@@ -62,15 +62,18 @@ def test_payment_requires_sms_code_then_executes():
     response = say(agent, "Оплати альфе 5000")
     assert response.status == "needs_confirmation"
     action = response.pending_action
-    assert action and action.sms_required and action.phone_masked == MASKED
-    assert action.sms_debug_code
+    assert action and not action.sms_required and action.phone_masked is None
+    assert action.sms_debug_code is None
     assert agent.repo.get_account().balance == before
 
-    invalid = agent.confirm(action.action_id, True, wrong_code(action.sms_debug_code))
+    sms = agent.confirm(action.action_id, True)
+    assert sms.status == "awaiting_sms" and sms.phone_masked == MASKED
+    code = sms.sms_debug_code
+    invalid = agent.confirm(action.action_id, True, wrong_code(code))
     assert invalid.status == "invalid_code" and invalid.sms_attempts_left == 2
     assert agent.repo.get_account().balance == before
 
-    confirmed = agent.confirm(action.action_id, True, action.sms_debug_code)
+    confirmed = agent.confirm(action.action_id, True, code)
     assert confirmed.status == "confirmed"
     assert agent.repo.get_account().balance == before - 5000
 
@@ -78,12 +81,13 @@ def test_payment_requires_sms_code_then_executes():
 def test_too_many_wrong_codes_cancel_payment():
     agent = make_agent(max_attempts=2)
     action = say(agent, "Оплати альфе 5000").pending_action
-    bad = wrong_code(action.sms_debug_code)
+    sms = agent.confirm(action.action_id, True)
+    bad = wrong_code(sms.sms_debug_code)
 
     assert agent.confirm(action.action_id, True, bad).status == "invalid_code"
     assert agent.confirm(action.action_id, True, bad).status == "cancelled"
     # Даже правильный код уже не проведёт отменённый платёж.
-    assert agent.confirm(action.action_id, True, action.sms_debug_code).status == "cancelled"
+    assert agent.confirm(action.action_id, True, sms.sms_debug_code).status == "cancelled"
 
 
 def test_sms_code_can_be_sent_as_chat_message():
@@ -93,16 +97,18 @@ def test_sms_code_can_be_sent_as_chat_message():
     response = say(agent, "Да")
     assert response.status == "needs_confirmation" and "код" in response.message.lower()
 
-    response = say(agent, action.sms_debug_code)
+    response = say(agent, response.pending_action.sms_debug_code)
     assert response.resolved_action.status == "confirmed"
 
 
 def test_payment_without_phone_is_rejected():
     agent = make_agent(phone="")
     response = say(agent, "Оплати альфе 5000")
-    assert response.status == "answer"
-    assert "телефон" in response.message.lower()
-    assert response.pending_action is None
+    assert response.status == "needs_confirmation"
+    assert response.pending_action is not None
+    confirmation = agent.confirm(response.pending_action.action_id, True)
+    assert confirmation.status == "awaiting_confirmation"
+    assert "телефон" in confirmation.message.lower()
 
 
 def test_resend_invalidates_previous_code(monkeypatch):
@@ -110,7 +116,9 @@ def test_resend_invalidates_previous_code(monkeypatch):
     monkeypatch.setattr("backend.agent.pending.secrets.randbelow", lambda _: next(generated))
     agent = make_agent(resend_cooldown_s=0)
     action = say(agent, "Оплати альфе 5000").pending_action
-    assert action.sms_debug_code == "111111"
+    started = agent.confirm(action.action_id, True)
+    action = agent.pending.get(action.action_id)
+    assert started.sms_debug_code == "111111"
 
     resent = agent.resend_code(action.action_id)
     assert resent.status == "awaiting_sms"
@@ -126,4 +134,9 @@ def test_pending_action_does_not_expose_full_phone():
     action = say(make_agent(), "Оплати альфе 5000").pending_action
     payload = action.model_dump(mode="json")
     assert "phone" not in payload
-    assert payload["phone_masked"] == MASKED
+    # До явного «да» номер и SMS-челлендж не создаются.
+    assert payload["phone_masked"] is None
+    started = make_agent()
+    pending = say(started, "Оплати альфе 5000").pending_action
+    sms = started.confirm(pending.action_id, True)
+    assert sms.phone_masked == MASKED

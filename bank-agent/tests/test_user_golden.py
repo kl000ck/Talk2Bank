@@ -62,7 +62,7 @@ def test_purpose_inference_and_sms_payment_persist(tmp_path):
 
     response = say(agent, "Да")
     assert response.status == "needs_confirmation" and "код" in response.message.lower()
-    code = action.sms_debug_code
+    code = response.pending_action.sms_debug_code
 
     response = say(agent, code)
     assert response.status == "answer" and response.resolved_action.status == "confirmed"

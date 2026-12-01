@@ -1,0 +1,6 @@
+FROM orieg/gemma3-tools:12b-ft
+PARAMETER num_ctx 4096
+PARAMETER num_predict 256
+PARAMETER temperature 0.2
+PARAMETER top_k 40
+PARAMETER top_p 0.9

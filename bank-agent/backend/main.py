@@ -246,7 +246,17 @@ def resend_sms(req: ResendSmsRequest, request: Request) -> ConfirmResponse:
 
 @app.get("/health")
 def health(deep: bool = False) -> dict:
-    return {"status": "ok", "models": app.state.router.health(deep)}
+    settings = app.state.settings
+    return {
+        "status": "ok",
+        "models": app.state.router.health(deep),
+        "sms": {
+            "provider": settings.sms_provider,
+            "real_delivery": settings.sms_provider == "webhook",
+            "configured": settings.sms_provider == "mock" or bool(settings.sms_webhook_url),
+            "debug_code_enabled": settings.sms_debug,
+        },
+    }
 
 
 @app.get("/logs")

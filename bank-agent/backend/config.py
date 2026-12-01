@@ -19,8 +19,16 @@ class Settings(BaseSettings):
     enable_local_fallback: bool = True
     local_base_url: str = "http://127.0.0.1:11434/v1"
     local_api_key: str = "ollama"
-    local_model: str = "qwen2.5:7b-instruct"
-    local_timeout_s: float = 120.0
+    # Локальный профиль создан из orieg/gemma3-tools:12b-ft с коротким
+    # контекстом и ответом для работы на CPU. Базовая нейросеть та же Gemma.
+    local_model: str = "talk2bank-gemma"
+    local_timeout_s: float = 180.0
+    # Ограничиваем длину ответа: банковские ответы короткие, а генерация
+    # длинного текста на локальной 12B-модели заметно замедляет интерфейс.
+    local_max_tokens: int = 256
+    # После tool call модель получает уже готовые факты; для финальной
+    # формулировки обычно достаточно 128 токенов.
+    local_final_max_tokens: int = 128
     # external_first — сначала внешняя, local_first — сразу локальная.
     # Пока внешний ключ пуст, используется только локальная модель.
     model_priority: Literal["external_first", "local_first"] = "local_first"
@@ -28,9 +36,12 @@ class Settings(BaseSettings):
     # --- Агент / политики ---
     agent_max_steps: int = 8
     # Нулевой запрос: переформулировать запрос в формальный банковский язык
-    # перед LLM-анализом. Детерминированные ответы (баланс, операции, платёж)
-    # этот шаг не используют.
+    # перед LLM-анализом.
     query_rewrite: bool = True
+    # Оставлено для совместимости со старой трассировкой понимания. В новом
+    # режиме direct-orchestrator отдельный вызов понимания не выполняется:
+    # Gemma сразу ведёт диалог и выбирает банковские инструменты.
+    ai_understanding: bool = True
     # Восстанавливать псевдо-вызовы локальной модели (getBalance(), JSON и т.п.).
     tool_call_repair: bool = True
     tool_call_repair_max: int = 2

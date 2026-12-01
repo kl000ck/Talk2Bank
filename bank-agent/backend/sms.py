@@ -56,7 +56,8 @@ class SmsService:
         masked = mask_phone(phone)
 
         if self.settings.sms_provider == "mock":
-            # В mock-режиме SMS «приходит» в лог сервера.
+            # В mock-режиме SMS не отправляется оператору связи: код доступен
+            # только в демо-интерфейсе и серверном логе.
             logger.info("SMS (mock) на %s: %s", masked, text)
             return SmsDelivery(
                 provider="mock",

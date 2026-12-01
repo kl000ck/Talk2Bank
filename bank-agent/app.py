@@ -74,9 +74,9 @@ if ss.pending:
         sms_required = ss.pending.get("sms_required", True)
         sms_code = ""
         if sms_required:
-            st.caption(f"SMS с кодом отправлен на {ss.pending.get('phone_masked') or 'ваш номер'}")
+            st.caption(f"Код подтверждения отправлен на {ss.pending.get('phone_masked') or 'ваш номер'}")
             if ss.pending.get("sms_debug_code"):
-                st.info(f"Демо-режим: код {ss.pending['sms_debug_code']}")
+                st.info(f"Демо-режим: реальная SMS-отправка отключена. Код: {ss.pending['sms_debug_code']}")
             sms_code = st.text_input("Код из SMS", max_chars=6, placeholder="6 цифр",
                                      key=f"sms-{ss.pending['action_id']}")
         ok_col, no_col, _ = st.columns([1, 1, 4])
@@ -91,6 +91,10 @@ if ss.pending:
                     })
                     if res:
                         ss.messages.append({"role": "assistant", "content": res["message"]})
+                        if res.get("status") == "awaiting_sms":
+                            ss.pending["sms_required"] = True
+                            ss.pending["phone_masked"] = res.get("phone_masked") or ss.pending.get("phone_masked")
+                            ss.pending["sms_debug_code"] = res.get("sms_debug_code")
                         if res["status"] in ("confirmed", "cancelled", "failed", "expired") or not flag:
                             ss.pending = None
                         st.rerun()

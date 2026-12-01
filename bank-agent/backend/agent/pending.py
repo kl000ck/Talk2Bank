@@ -59,20 +59,20 @@ class PendingStore:
 
     def create(self, session_id: str, draft: PaymentDraft) -> PendingAction:
         a = PendingAction(action_id=f"act_{uuid.uuid4().hex[:10]}", session_id=session_id, draft=draft,
-                          created_at=self._now(), status="awaiting_sms")
+                          created_at=self._now(), status="awaiting_confirmation", sms_required=False)
         self._items[a.action_id] = a
         return a
 
     def get(self, action_id: str) -> PendingAction | None:
         a = self._items.get(action_id)
-        if a and a.status in ("pending", "awaiting_sms") and self._now() - a.created_at > self.ttl:
+        if a and a.status in ("awaiting_confirmation", "pending", "awaiting_sms") and self._now() - a.created_at > self.ttl:
             a.status = "expired"
             self._sms.pop(action_id, None)
         return a
 
     def cancel(self, action_id: str) -> None:
         a = self._items.get(action_id)
-        if a and a.status in ("pending", "awaiting_sms"):
+        if a and a.status in ("awaiting_confirmation", "pending", "awaiting_sms"):
             a.status = "cancelled"
             a.sms_debug_code = None
             self._sms.pop(action_id, None)
@@ -80,7 +80,7 @@ class PendingStore:
     def cancel_others(self, session_id: str, keep_id: str) -> None:
         """Одновременно живёт один неподтверждённый платёж на сессию."""
         for a in self._items.values():
-            if a.session_id == session_id and a.action_id != keep_id and a.status in ("pending", "awaiting_sms"):
+            if a.session_id == session_id and a.action_id != keep_id and a.status in ("awaiting_confirmation", "pending", "awaiting_sms"):
                 a.status = "cancelled"
                 a.sms_debug_code = None
                 self._sms.pop(a.action_id, None)
@@ -113,6 +113,21 @@ class PendingStore:
         a.sms_debug_code = code if debug else None
         a.sms_attempts_left = self.max_attempts
         return code, self.max_attempts
+
+    def start_sms_challenge(self, action_id: str, phone: str) -> bool:
+        """Переводит черновик в SMS-подтверждение после явного «да».
+
+        Само создание черновика не меняет состояние платёжного процесса и не
+        создаёт SMS-челлендж. Это отдельный переход, защищающий от отправки
+        кода до показа черновика и согласия пользователя.
+        """
+        a = self.get(action_id)
+        if a is None or a.status != "awaiting_confirmation":
+            return False
+        a.status = "awaiting_sms"
+        a.sms_required = True
+        a.phone = phone
+        return True
 
     def resend_wait_s(self, action_id: str) -> int:
         """Сколько секунд осталось до разрешённой повторной отправки."""

@@ -2,7 +2,7 @@
 ВАЖНО: исполнения платежа среди инструментов НЕТ — модель может только подготовить черновик.
 Проведение — только через /confirm-action после явного согласия пользователя."""
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, Callable, Literal
 
@@ -15,9 +15,8 @@ from backend.bank.matching import pick, rank
 from backend.bank.repository import BankRepository
 from backend.config import Settings
 from backend.logging_setup import log_event
-from backend.phone import normalize_phone
 from backend.schemas import PendingAction
-from backend.sms import SmsSendError, SmsService
+from backend.sms import SmsService
 
 
 # ---------- схемы аргументов ----------
@@ -47,6 +46,11 @@ class PreparePaymentArgs(BaseModel):
     counterparty_id: str = Field(description="ID из find_counterparty")
     amount: float = Field(gt=0, description="Сумма в белорусских рублях (BYN)")
     purpose: str = Field(min_length=3, description="Назначение платежа")
+
+
+class ForecastArgs(BaseModel):
+    days: int = Field(default=30, ge=1, le=365, description="Горизонт прогноза в днях")
+    history_days: int = Field(default=30, ge=1, le=365, description="Сколько последних дней истории использовать")
 
 
 class AskClarificationArgs(BaseModel):
@@ -124,37 +128,81 @@ def check_funds(a: CheckFundsArgs, c: ToolContext) -> ToolResult:
 
 
 def prepare_payment(a: PreparePaymentArgs, c: ToolContext) -> ToolResult:
-    try:
-        phone = normalize_phone(c.phone)
-    except ValueError:
-        return ToolResult({"error": "PHONE_REQUIRED",
-                           "message": "Укажите номер телефона в настройках профиля — на него придёт SMS-код "
-                                      "подтверждения. Без телефона платёж провести нельзя."}, ok=False)
     amount = _dec(a.amount)
     if amount > Decimal(str(c.settings.max_payment_amount)):
         return ToolResult({"error": "LIMIT_EXCEEDED",
                            "message": f"Сумма превышает лимит {c.settings.max_payment_amount:,.0f} BYN."}, ok=False)
     draft = c.repo.create_payment_draft(a.counterparty_id, amount, a.purpose)  # BankError ловится выше
     action = c.pending.create(c.session_id, draft)
-    issued = c.pending.issue_sms_code(action.action_id, phone, debug=c.sms.expose_code)
-    if issued is None:
-        c.pending.cancel(action.action_id)
-        return ToolResult({"error": "SMS_CODE_NOT_ISSUED",
-                           "message": "Не удалось выдать SMS-код. Платёж не подготовлен."}, ok=False)
-    code, _ = issued
-    try:
-        delivery = c.sms.send_payment_code(phone, code, amount, draft.counterparty.name)
-    except SmsSendError as exc:
-        c.pending.cancel(action.action_id)
-        return ToolResult({"error": "SMS_SEND_FAILED",
-                           "message": f"Не удалось отправить SMS с кодом: {exc}. Платёж не подготовлен."},
-                          ok=False)
-    log_event("sms_sent", action_id=action.action_id, phone=delivery.phone_masked,
-              provider=delivery.provider)
-    return ToolResult({"status": "awaiting_sms_confirmation", "action_id": action.action_id,
-                       "phone_masked": delivery.phone_masked,
-                       "note": "Платёж НЕ проведён. Нужен код из SMS."},
-                      terminal="confirmation", pending_action=action)
+    # ВАЖНО: здесь только API подготовки черновика. Ни телефон, ни SMS, ни
+    # платёжный endpoint до явного подтверждения пользователя не затрагиваются.
+    return ToolResult({"status": "awaiting_user_confirmation", "action_id": action.action_id,
+                       "draft": draft.model_dump(mode="json"),
+                       "note": "Черновик подготовлен. Платёж НЕ отправлен и НЕ проведён."},
+                       terminal="confirmation", pending_action=action)
+
+
+def forecast_finances(a: ForecastArgs, c: ToolContext) -> ToolResult:
+    """Строит прозрачный прогноз только по данным банковского репозитория.
+
+    В синтетическом наборе нет отдельного API будущих списаний, поэтому это
+    явно отражается в результате как пробел данных и допущение прогноза.
+    """
+    today = date.today()
+    account = c.repo.get_account()
+    start = today - timedelta(days=a.history_days - 1)
+    transactions = c.repo.search_transactions(start, today, direction="any")
+    # Если снимок данных старше текущей даты и окно оказалось пустым, не
+    # выдаём ложное «нулевые расходы»: используем доступную историю целиком.
+    fallback = False
+    if not transactions:
+        transactions = c.repo.search_transactions(direction="any")
+        fallback = bool(transactions)
+
+    expenses = [t for t in transactions if t.amount < 0]
+    income = [t for t in transactions if t.amount > 0]
+    total_expense = sum((abs(t.amount) for t in expenses), Decimal(0))
+    total_income = sum((t.amount for t in income), Decimal(0))
+    if transactions:
+        first_date = min(t.date for t in transactions)
+        last_date = max(t.date for t in transactions)
+        observed_days = max(1, (last_date - first_date).days + 1)
+    else:
+        first_date = last_date = None
+        observed_days = 0
+    average_expense = (total_expense / observed_days) if observed_days else Decimal(0)
+    projected_expense = (average_expense * a.days).quantize(Decimal("0.01"))
+    projected_balance = (account.balance - projected_expense).quantize(Decimal("0.01"))
+    money = lambda value: f"{value:,.2f}".replace(",", " ").replace(".", ",") + f" {account.currency}"
+    return ToolResult({
+        "horizon_days": a.days,
+        "history_days_requested": a.history_days,
+        "balance": str(account.balance),
+        "balance_display": money(account.balance),
+        "currency": account.currency,
+        "transaction_count": len(transactions),
+        "expense_count": len(expenses),
+        "income_count": len(income),
+        "total_expense": str(total_expense),
+        "total_expense_display": money(total_expense),
+        "total_income": str(total_income),
+        "total_income_display": money(total_income),
+        "observed_days": observed_days,
+        "observed_from": first_date.isoformat() if first_date else None,
+        "observed_to": last_date.isoformat() if last_date else None,
+        "average_daily_expense": str(average_expense.quantize(Decimal("0.01"))),
+        "projected_expense": str(projected_expense),
+        "projected_expense_display": money(projected_expense),
+        "projected_balance": str(projected_balance),
+        "projected_balance_display": money(projected_balance),
+        "sufficient": projected_balance >= 0,
+        "fallback_to_available_history": fallback,
+        "upcoming_debits_available": False,
+        "assumptions": [
+            "расходы в прогнозе повторяют средний дневной расход наблюдаемой истории",
+            "будущие поступления и отдельный календарь предстоящих списаний не включены, так как их нет в mock API",
+        ],
+    })
 
 
 def ask_clarification(a: AskClarificationArgs, _: ToolContext) -> ToolResult:
@@ -206,8 +254,10 @@ def build_registry() -> ToolRegistry:
         Tool("find_counterparty", "Найти контрагента по названию/УНП. Обязателен перед подготовкой платежа.",
              FindCounterpartyArgs, find_counterparty),
         Tool("check_funds", "Проверить, хватает ли средств на сумму.", CheckFundsArgs, check_funds),
-        Tool("prepare_payment", "Подготовить черновик платежа и отправить SMS-код на номер пользователя (НЕ проводит его).",
+        Tool("prepare_payment", "Сформировать черновик платежа без SMS и отправки; сначала показать его и получить явное подтверждение пользователя.",
              PreparePaymentArgs, prepare_payment),
+        Tool("forecast_finances", "Рассчитать прогноз остатка по балансу и истории операций с указанием цифр и допущений.",
+             ForecastArgs, forecast_finances),
         Tool("ask_clarification", "Задать пользователю уточняющий вопрос при нехватке данных или неоднозначности.",
              AskClarificationArgs, ask_clarification),
     ):

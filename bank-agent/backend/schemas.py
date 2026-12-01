@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from backend.bank.models import PaymentDraft, PaymentResult
 
 ChatStatus = Literal["answer", "needs_clarification", "needs_confirmation", "refused", "error"]
-ConfirmStatus = Literal["confirmed", "cancelled", "expired", "failed", "awaiting_sms", "invalid_code"]
+ConfirmStatus = Literal["confirmed", "cancelled", "expired", "failed", "awaiting_confirmation", "awaiting_sms", "invalid_code"]
 
 
 class StepRecord(BaseModel):
@@ -27,8 +27,9 @@ class PendingAction(BaseModel):
     type: Literal["payment"] = "payment"
     draft: PaymentDraft
     created_at: datetime
-    status: Literal["awaiting_sms", "pending", "confirmed", "cancelled", "expired", "failed"] = "awaiting_sms"
-    sms_required: bool = True
+    status: Literal["awaiting_confirmation", "awaiting_sms", "pending", "confirmed", "cancelled", "expired", "failed"] = "awaiting_confirmation"
+    # До явного «да» SMS/API-подтверждение не запускается.
+    sms_required: bool = False
     phone_masked: str | None = None              # +37 ••• •••-45-67
     phone: str = Field(default="", exclude=True, repr=False)  # только внутри сервера, в API не попадает
     sms_sent_at: datetime | None = None

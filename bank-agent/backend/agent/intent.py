@@ -65,6 +65,23 @@ def has_banking_keywords(text: str) -> bool:
     return any(k in n for k in _BANKING)
 
 
+_SMALLTALK = {
+    "привет", "здравствуйте", "здравствуй", "добрый день", "доброе утро",
+    "добрый вечер", "доброй ночи", "хай", "хелло", "hello", "hi",
+    "спасибо", "благодарю", "благодарность",
+}
+
+
+def is_smalltalk(text: str) -> bool:
+    """Короткая бытовая реплика без банковской задачи.
+
+    Это не ответ правилом: признак нужен только для выбора облегчённого
+    prompt без банковских схем tools. Сам текст всё равно генерирует Gemma.
+    """
+    normalized = re.sub(r"[^\w\s]", " ", (text or "").lower())
+    return " ".join(normalized.split()) in _SMALLTALK
+
+
 # ------------------------------------------------------------------ валюты
 _CUR = {"BYN": ("белорус", "беларус", "byn"), "USD": ("доллар", "usd"), "EUR": ("евро", "eur"),
         "CNY": ("юан", "cny"), "KZT": ("тенге", "kzt"), "UAH": ("гривн", "uah"), "GBP": ("фунт", "gbp")}
@@ -109,6 +126,38 @@ def is_balance_question(text: str) -> bool:
     if not n or any(k in n for k in _BALANCE_EXCLUDE):
         return False
     return bool(_RE_BALANCE.search(n) or _RE_MONEY_LEFT.search(n) or _RE_ACCOUNT_STATE.search(n))
+
+
+# ------------------------------------------------------------------ прогноз
+@dataclass
+class ForecastQuery:
+    days: int = 30
+    history_days: int = 30
+
+
+def parse_forecast_query(text: str, today: date | None = None) -> ForecastQuery | None:
+    """Разобрать запрос прогноза без LLM и без выдумывания будущих данных."""
+    today = today or date.today()
+    n = norm(text)
+    markers = ("прогноз", "спрогноз", "финансовое планирование", "до конца месяца",
+               "денег до конца", "будет ли хватать")
+    if not any(marker in n for marker in markers):
+        return None
+    if "до конца месяца" in n or "денег до конца" in n:
+        next_month = date(today.year + (today.month == 12), today.month % 12 + 1, 1)
+        days = max(1, (next_month - today).days)
+    else:
+        match = re.search(r"(?:на|за|в течение)\s+(\d{1,3})\s*(?:дн|день|дня|дней)", n)
+        days = max(1, min(365, int(match.group(1)))) if match else 30
+    history_match = re.search(r"истори\w*\s+(?:за|на)\s+(\d{1,3})\s*(?:дн|день|дня|дней)", n)
+    history_days = max(1, min(365, int(history_match.group(1)))) if history_match else min(30, days)
+    return ForecastQuery(days=days, history_days=history_days)
+
+
+def is_explanation_question(text: str) -> bool:
+    n = norm(text)
+    return ("почему" in n or "на каком основании" in n or "обоснуй" in n or
+            "как ты решил" in n or "объясни решение" in n)
 
 
 # ------------------------------------------------------------------ операции
@@ -414,8 +463,15 @@ def parse_payment(text: str) -> PaymentIntent | None:
         return None
     amt = parse_amount(text)
     if amt is None and all(v in _PAY_AMBIGUOUS for v in verbs):
+        # «Переведи денег» — банковский запрос с отсутствующей суммой, а не
+        # повод отправлять пользователя в LLM или возвращать техническую ошибку.
+        if any(word in norm(text) for word in ("денег", "средств", "руб", "byn")):
+            return PaymentIntent(amount=None, recipient=None, purpose=None)
         return None
     amount, raw = (amt if amt else (None, ""))
+    # Не превращать отрицательную сумму в положительный платёж.
+    if amt and re.search(r"(?:^|\s)-\s*[\d\s]+(?:[.,]\d{1,2})?", low):
+        amount = -abs(amount)
     raw_toks = set(norm(raw).split())
 
     idx = next((i for i, t in enumerate(toks) if t in ("за", "по", "назначение") and i + 1 < len(toks)), None)

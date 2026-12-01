@@ -57,14 +57,16 @@ def test_payment_requires_confirmation_then_executes():
     response = agent.handle_chat(ChatRequest(session_id="t", message="Подготовь платёж Альфе на 5000"))
     assert response.status == "needs_confirmation" and response.pending_action
     assert response.pending_action.draft.counterparty.name == "ООО Альфа"
-    assert response.pending_action.sms_required and response.pending_action.phone_masked
+    assert not response.pending_action.sms_required and response.pending_action.phone_masked is None
     assert agent.repo.get_account().balance == before  # деньги НЕ списаны
 
-    code = response.pending_action.sms_debug_code
+    sms = agent.confirm(response.pending_action.action_id, True)
+    assert sms.status == "awaiting_sms" and sms.phone_masked
+    code = sms.sms_debug_code
     assert code and len(code) == 6
     confirmed = agent.confirm(response.pending_action.action_id, True, code)
     assert confirmed.status == "confirmed" and agent.repo.get_account().balance == before - 5000
-    assert agent.confirm(response.pending_action.action_id, True).status == "confirmed"  # повтор не списывает дважды
+    assert agent.confirm(response.pending_action.action_id, True, code).status == "confirmed"  # повтор не списывает дважды
     assert agent.repo.get_account().balance == before - 5000
 
 

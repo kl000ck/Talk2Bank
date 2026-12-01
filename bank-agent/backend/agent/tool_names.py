@@ -14,6 +14,7 @@ CANONICAL_TOOLS = (
     "search_transactions",
     "find_counterparty",
     "check_funds",
+    "forecast_finances",
     "prepare_payment",
     "ask_clarification",
 )
@@ -65,6 +66,9 @@ _ALIASES: dict[str, str] = {
     "checkbalance": "check_funds",
     "verifyfunds": "check_funds",
     "checkavailablefunds": "check_funds",
+    # forecast_finances
+    "forecastfinances": "forecast_finances",
+    "financialforecast": "forecast_finances",
     # prepare_payment
     "preparepayment": "prepare_payment",
     "createpayment": "prepare_payment",

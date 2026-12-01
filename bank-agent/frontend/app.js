@@ -451,6 +451,8 @@ function eventTitle(item) {
     chat_response: "Ассистент сформировал ответ",
     agent_step: item.title || "Выполнен шаг агента",
     model_call: "Модель обработала запрос",
+    query_understood: "AI понял запрос и составил план",
+    understanding_error: "AI-понимание недоступно",
     query_rewritten: "Запрос переформулирован",
     tool_call: `Инструмент: ${item.title || "вызов"}`,
     payment_executed: "Платёж проведён",
@@ -539,7 +541,7 @@ function showPending(pending) {
   const sms = pending.sms_required
     ? `
     <div class="sms-confirm">
-      <div class="sms-hint"><span>▣</span><span>Код из SMS отправлен на <b data-sms-phone>${escapeHtml(pending.phone_masked || state.user?.phone || "ваш номер")}</b></span></div>
+      <div class="sms-hint"><span>▣</span><span>Код подтверждения отправлен на <b data-sms-phone>${escapeHtml(pending.phone_masked || state.user?.phone || "ваш номер")}</b></span></div>
       <div class="sms-demo" data-sms-demo ${pending.sms_debug_code ? "" : "hidden"}>Демо-режим: код <b data-sms-demo-code>${escapeHtml(pending.sms_debug_code || "")}</b></div>
       <input class="sms-input" data-sms-code inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6-значный код из SMS" />
       <button type="button" class="resend-code" data-resend>Отправить код ещё раз</button>
@@ -624,6 +626,20 @@ async function confirmPayment(confirm, element) {
         code: confirm ? code : null,
       }),
     });
+    // Первый клик только подтверждает показанный черновик и запускает SMS.
+    // Платёж ещё не отправлен: обновляем карточку, чтобы пользователь ввёл код.
+    if (confirm && result.status === "awaiting_sms") {
+      state.pending = {
+        ...state.pending,
+        sms_required: true,
+        phone_masked: result.phone_masked || state.pending.phone_masked,
+        sms_debug_code: result.sms_debug_code || null,
+        sms_attempts_left: result.sms_attempts_left,
+      };
+      showPending(state.pending);
+      appendMessage("assistant", result.message);
+      return;
+    }
     if (
       confirm &&
       (result.status === "invalid_code" || result.status === "awaiting_sms")
