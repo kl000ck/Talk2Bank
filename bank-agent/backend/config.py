@@ -23,12 +23,18 @@ class Settings(BaseSettings):
     # контекстом и ответом для работы на CPU. Базовая нейросеть та же Gemma.
     local_model: str = "talk2bank-gemma"
     local_timeout_s: float = 180.0
+    # Не выгружать 7+ GB Gemma между соседними сообщениями.
+    local_keep_alive: str = "30m"
+    # 3072 достаточно для компактных direct-AI промптов и tool-схем.
+    local_context: int = 3072
     # Ограничиваем длину ответа: банковские ответы короткие, а генерация
     # длинного текста на локальной 12B-модели заметно замедляет интерфейс.
-    local_max_tokens: int = 256
+    local_max_tokens: int = 192
     # После tool call модель получает уже готовые факты; для финальной
     # формулировки обычно достаточно 128 токенов.
-    local_final_max_tokens: int = 128
+    local_final_max_tokens: int = 96
+    local_tool_max_tokens: int = 96
+    local_smalltalk_max_tokens: int = 48
     # external_first — сначала внешняя, local_first — сразу локальная.
     # Пока внешний ключ пуст, используется только локальная модель.
     model_priority: Literal["external_first", "local_first"] = "local_first"
