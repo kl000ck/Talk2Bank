@@ -816,8 +816,9 @@ kbd {
 }
 .donut-center b {
   display: block;
-  font-size: 18px;
+  font-size: 14px;
   letter-spacing: -0.06em;
+  white-space: nowrap;
 }
 .donut-center span {
   color: var(--muted);

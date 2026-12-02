@@ -1050,3 +1050,13 @@
 {"ts": "2026-12-02T11:45:46.135+00:00", "level": "INFO", "event": "agent_step", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "kind": "model_call", "title": "Модель сформировала ответ", "ok": true, "model": "local"}
 {"ts": "2026-12-02T11:45:46.135+00:00", "level": "INFO", "event": "agent_step", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "kind": "decision", "title": "Ответ сформирован", "ok": true, "model": null}
 {"ts": "2026-12-02T11:45:46.136+00:00", "level": "INFO", "event": "chat_response", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "status": "answer", "steps": 4}
+{"ts": "2026-12-02T11:50:43.101+00:00", "level": "INFO", "event": "startup", "session_id": null, "external_model": "gpt-5.2 terra", "local_model": "orieg/gemma3-tools:12b-ft"}
+{"ts": "2026-12-02T11:54:34.392+00:00", "level": "INFO", "event": "startup", "session_id": null, "external_model": "gpt-5.2 terra", "local_model": "orieg/gemma3-tools:12b-ft"}
+{"ts": "2026-12-02T11:54:54.023+00:00", "level": "INFO", "event": "chat_request", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "message_length": 23}
+{"ts": "2026-12-02T11:54:54.037+00:00", "level": "INFO", "event": "agent_step", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "kind": "decision", "title": "Однозначный запрос сразу передан в банковский API", "ok": true, "model": null}
+{"ts": "2026-12-02T11:54:54.038+00:00", "level": "INFO", "event": "agent_step", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "kind": "tool_call", "title": "search_transactions", "ok": true, "model": null}
+{"ts": "2026-12-02T11:54:54.041+00:00", "level": "WARNING", "event": "model_skipped", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "model": "external", "reason": "external provider disabled by policy"}
+{"ts": "2026-12-02T11:55:02.206+00:00", "level": "INFO", "event": "model_call", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "model": "local", "model_name": "orieg/gemma3-tools:12b-ft", "latency_ms": 8165, "tool_calls": 0}
+{"ts": "2026-12-02T11:55:02.206+00:00", "level": "INFO", "event": "agent_step", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "kind": "model_call", "title": "Модель сформировала ответ", "ok": true, "model": "local"}
+{"ts": "2026-12-02T11:55:02.207+00:00", "level": "INFO", "event": "agent_step", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "kind": "decision", "title": "Ответ сформирован", "ok": true, "model": null}
+{"ts": "2026-12-02T11:55:02.208+00:00", "level": "INFO", "event": "chat_response", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "status": "answer", "steps": 4}
