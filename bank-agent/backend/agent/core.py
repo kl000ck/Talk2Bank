@@ -33,7 +33,7 @@ REFUSAL_SCOPE = ("Я помогаю с банковскими задачами �
                  "Например: «Оплати 1 250 BYN за товары» или «Покажи операции за месяц».")
 
 
-def _short(d: dict, n: int = 1200) -> str:
+def _short(d: dict, n: int = 4000) -> str:
     s = json.dumps(d, ensure_ascii=False, default=str)
     return s if len(s) <= n else s[:n] + "…"
 
@@ -226,16 +226,18 @@ class BankAgent:
             del history[mark:]
             add("error", "Обе модели недоступны", ok=False)
             return self._resp(req, "error", "Локальная AI-модель не ответила. Данные не изменены. "
-                              "Проверьте, что Ollama запущена и модель загружена, затем повторите запрос.", steps)
+                              "Проверьте, что Ollama запущена и модель загружена, затем повторите запрос.",
+                               steps, history=history)
         except BankError as e:
             del history[mark:]
             add("error", f"Ошибка банка: {e.code}", ok=False)
-            return self._resp(req, "error", e.message, steps)
+            return self._resp(req, "error", e.message, steps, history=history)
         except Exception as e:  # последняя линия защиты: не падаем
             del history[mark:]
             log_event("unhandled_exception", level=40, error=repr(e))
             add("error", "Внутренняя ошибка", ok=False)
-            return self._resp(req, "error", "Произошла внутренняя ошибка. Данные не изменены.", steps)
+            return self._resp(req, "error", "Произошла внутренняя ошибка. Данные не изменены.",
+                              steps, history=history)
 
     # ============================================================ инструменты
     def _understand_query(self, text: str, add) -> UnderstandingResult:
@@ -294,6 +296,9 @@ class BankAgent:
                 if d["best"]:
                     s.cp_id, s.cp_name = d["best"]["counterparty_id"], d["best"]["name"]
                     s.alts = [m["name"] for m in d["matches"] if m["counterparty_id"] != s.cp_id]
+                    add("decision", "Получатель выбран по совпадению запроса",
+                        recipient=s.cp_name, query=s.recipient_query,
+                        alternatives=s.alts)
                 elif d["ambiguous"]:
                     opts = [Option(m["name"], m["counterparty_id"]) for m in d["tied"]]
                     return self._ask(req, st, steps, add, history, text, "recipient", opts,
@@ -306,6 +311,9 @@ class BankAgent:
                 if len(found) == 1:
                     s.cp_id, s.cp_name = found[0].counterparty_id, found[0].name
                     s.note = f"Получатель определён по истории операций («{word}»)."
+                    add("decision", "Получатель определён по истории операций",
+                        recipient=s.cp_name, matched_word=word,
+                        reason="единственный найденный контрагент")
                 elif len(found) > 1:
                     return self._ask(req, st, steps, add, history, text, "recipient", found,
                                      f"По назначению «{word}» подходит несколько получателей. Кому платим?")
@@ -487,11 +495,11 @@ class BankAgent:
             result=res.message if res else "Действие не найдено", confirmation=bool(yes))
         if res is None:
             st.reset()
-            return self._resp(req, "answer", "Платёж не найден или уже обработан.", steps)
+            return self._resp(req, "answer", "Платёж не найден или уже обработан.", steps, history=history)
         if not final:
             # Неверный/просроченный код: карточка и состояние остаются, можно повторить.
             history.append({"role": "assistant", "content": res.message})
-        return self._resp(req, "answer", res.message, steps, resolved=res if final else None)
+        return self._resp(req, "answer", res.message, steps, resolved=res if final else None, history=history)
 
     # ============================================================ валюта
     def _currency_answer(self, req, cur, ctx, steps, add, history, text) -> ChatResponse:
@@ -551,12 +559,14 @@ class BankAgent:
         else:
             period = "за всё время"
         subject = f" по контрагенту {counterparty_name}" if counterparty_name else ""
-        add("decision", "Запрос операций разобран правилами (LLM не потребовался)",
-            period=period, direction=tq.direction, found=data["count"], counterparty=counterparty_name)
+        add("decision", "Запрос операций разобран правилами; найдено 0 операций" if not data["count"]
+            else "Запрос операций разобран правилами (LLM не потребовался)",
+            period=period, direction=tq.direction, found=data["count"],
+            returned=len(data["transactions"]), total_in=data["total_in"],
+            total_out=data["total_out"], counterparty=counterparty_name)
         if not data["count"]:
-            return self._reply(req, "answer", f"{kind}{subject} {period}: не найдено. "
-                               "Попробуйте расширить период, убрать фильтр контрагента или изменить направление операции.",
-                               steps, history, text)
+            return self._empty_transactions_answer(req, tq, period, kind, subject, ctx,
+                                                   steps, add, history, text)
         lines = [f"{kind}{subject} {period}: {data['count']}.", ""]
         for tx in data["transactions"]:
             amount = Decimal(str(tx["amount"]))
@@ -617,6 +627,53 @@ class BankAgent:
         title = "Запрос переформулирован" if formal != text else "Запрос уже формальный"
         add("normalize", title, original=text[:500], formal=formal[:500])
         return formal
+
+    def _empty_transactions_answer(self, req, tq: nlu.TransactionQuery, period: str,
+                                    kind: str, subject: str, ctx, steps, add, history,
+                                    text: str) -> ChatResponse:
+        """Просит LLM сформулировать следующий шаг после пустой выборки.
+
+        Сам факт отсутствия операций уже получен детерминированно из банка.
+        Модель отвечает только за естественную формулировку альтернатив и не
+        получает возможности выполнить банковский инструмент в этом шаге.
+        """
+        fallback = (f"{kind}{subject} {period}: не найдено.\n\n"
+                    "Попробуйте указать другой период, показать операции за последние 90 дней "
+                    "или выполнить поиск без ограничения по периоду.")
+        prompt = (
+            "Банковский поиск завершён, но результат пуст. Сформулируй короткий ответ на русском. "
+            "Сообщи пользователю, что операции не найдены, и предложи 2–3 конкретные альтернативы: "
+            "другой период, последние 90 дней или поиск за всё время. "
+            "Не выдумывай операции, суммы и даты. Не называй инструменты и не выполняй новые действия.\n\n"
+            f"Тип результата: {kind}. Период: {period}. Контрагент: {subject or 'не задан'}. "
+            f"Направление: {tq.direction}. Исходный запрос пользователя: {text}"
+        )
+        messages = [{"role": "system", "content": system_prompt()},
+                    {"role": "user", "content": prompt}]
+        local_messages = [{"role": "system", "content": system_prompt(local=True)},
+                          {"role": "user", "content": prompt}]
+        try:
+            try:
+                msg, model = self.router.orchestrate(messages, [], local_messages=local_messages)
+            except TypeError as exc:
+                if "local_messages" not in str(exc):
+                    raise
+                msg, model = self.router.orchestrate(messages, [])
+            add("model_call", "LLM сформулировала альтернативы для пустого результата", model=model)
+            if msg.tool_calls or not (msg.content or "").strip():
+                return self._reply(req, "answer", fallback, steps, history, text)
+            response_text = msg.content.strip()
+            history.append({"role": "user", "content": text})
+            history.append({"role": "assistant", "content": response_text})
+            add("decision", "Пользователю предложены альтернативы поиска")
+            return self._resp(req, "answer", response_text, steps, history=history)
+        except Exception as exc:
+            # Пустой результат не должен превращаться в ошибку из-за модели:
+            # пользователю всё равно выдаётся честный и полезный fallback.
+            if not isinstance(exc, LLMUnavailableError):
+                log_event("empty_result_llm_fallback", level=30, error=type(exc).__name__)
+            add("decision", "LLM недоступна: использована стандартная подсказка", ok=False)
+            return self._reply(req, "answer", fallback, steps, history, text)
 
     # ============================================================ область
     def _in_scope(self, text: str, history: list[dict], add) -> bool:
@@ -791,7 +848,7 @@ class BankAgent:
                                       "Проверьте данные в разделе счёта или повторите запрос.", steps)
                 history.append({"role": "assistant", "content": text})
                 add("decision", "Ответ сформирован")
-                return self._resp(req, "answer", text, steps)
+                return self._resp(req, "answer", text, steps, history=history)
             history.append(_assistant_dict(msg))
             terminal: ToolResult | None = None
             for tc in msg.tool_calls:  # отвечать нужно на ВСЕ tool_calls
@@ -815,7 +872,7 @@ class BankAgent:
         del history[mark:]
         add("error", "Превышен лимит шагов", ok=False)
         return self._resp(req, "error", "Не удалось завершить задачу за разумное число шагов. "
-                          "Попробуйте уточнить запрос.", steps)
+                          "Попробуйте уточнить запрос.", steps, history=history)
 
     # ============================================================ финал: уточнение / подтверждение
     def _finish_terminal(self, req, res: ToolResult, history, steps, add, st: SessionState,
@@ -829,7 +886,7 @@ class BankAgent:
             st.reset()
             st.awaiting, st.question = "llm_question", q
             add("decision", "Нужно уточнение — действие не выполнено", options=opts)
-            return self._resp(req, "needs_clarification", text, steps)
+            return self._resp(req, "needs_clarification", text, steps, history=history)
         a: PendingAction = res.pending_action
         d = a.draft
         s = st.slots
@@ -853,18 +910,28 @@ class BankAgent:
         add("decision", "Платёж подготовлен, ожидается подтверждение пользователя", action_id=a.action_id)
         log_event("payment_confirmation_requested", action_id=a.action_id,
                   amount=str(d.amount), counterparty=d.counterparty.name, purpose=d.purpose)
-        return self._resp(req, "needs_confirmation", text, steps, pending=a)
+        return self._resp(req, "needs_confirmation", text, steps, pending=a, history=history)
 
     # ============================================================ ответы
     def _reply(self, req, status, message, steps, history, user_text) -> ChatResponse:
         history.append({"role": "user", "content": user_text})
         history.append({"role": "assistant", "content": message})
-        return self._resp(req, status, message, steps)
+        return self._resp(req, status, message, steps, history=history)
 
     def _resp(self, req, status, message, steps, pending: PendingAction | None = None,
-              resolved: ConfirmResponse | None = None) -> ChatResponse:
+              resolved: ConfirmResponse | None = None,
+              history: list[dict] | None = None) -> ChatResponse:
+        explanation = self._explain(steps, status)
+        if history is not None:
+            # Сохраняем трассу рядом с финальным сообщением, чтобы после
+            # перезагрузки интерфейс показывал те же детали шага.
+            for item in reversed(history):
+                if item.get("role") == "assistant" and item.get("content") == message:
+                    item["steps"] = [step.model_dump(mode="json") for step in steps]
+                    item["explanation"] = explanation
+                    break
         resp = ChatResponse(session_id=req.session_id, status=status, message=message, steps=steps,
-                            explanation=self._explain(steps, status), pending_action=pending, resolved_action=resolved)
+                            explanation=explanation, pending_action=pending, resolved_action=resolved)
         log_event("chat_response", status=status, steps=len(steps))
         if steps and not any(s.title == "Воспроизведена последняя трасса решения" for s in steps):
             previous = self.last_traces.get(req.session_id)

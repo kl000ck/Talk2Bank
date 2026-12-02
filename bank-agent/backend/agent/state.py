@@ -3,7 +3,6 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Literal
 
-
 @dataclass
 class Option:
     name: str            # .name нужен matching.rank
