@@ -196,7 +196,8 @@ class ModelRouter:
     def orchestrate(self, messages: list[dict], tools: list[dict],
                     local_messages: list[dict] | None = None,
                     require_tool: bool = False,
-                    final_response: bool = False) -> tuple[Any, str]:
+                    final_response: bool = False,
+                    response_tokens: int | None = None) -> tuple[Any, str]:
         """Возвращает (message, label). Порядок — MODEL_PRIORITY, при ошибке — вторая модель.
 
         `local_messages` — вариант системного промпта с правилами для локальной модели;
@@ -218,14 +219,21 @@ class ModelRouter:
             try:
                 call_options = {}
                 if label == "local":
-                    # Для обязательного tool call короткого ответа достаточно;
-                    # финальные ответы без tools получают полный лимит.
-                    call_options["max_tokens"] = (
+                    # Локальная Gemma на CPU заметно медленнее при лишних
+                    # токенах. Tool-вызову и small-talk не нужен длинный текст.
+                    call_options["max_tokens"] = response_tokens or (
                         self.s.local_final_max_tokens
                         if final_response else
-                        min(self.s.local_max_tokens, 128)
+                        self.s.local_tool_max_tokens
                         if require_tool else self.s.local_max_tokens
                     )
+                    # Ollama выгружает модель после короткого keep-alive по
+                    # умолчанию. Передаём настройки только local-клиенту;
+                    # OpenAI-compatible серверы игнорируют их в legacy пути.
+                    call_options["extra_body"] = {
+                        "keep_alive": self.s.local_keep_alive,
+                        "options": {"num_ctx": self.s.local_context},
+                    }
                 msg = self._call(client, model, label, msgs, tools,
                                  require_tool=require_tool, **call_options)
                 if (label == "local" and self.s.tool_call_repair

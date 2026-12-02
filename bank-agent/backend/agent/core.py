@@ -111,6 +111,24 @@ def _preferred_bank_tool(text: str) -> str | None:
     return None
 
 
+def _read_tool_args(text: str, tool_name: str) -> dict:
+    """Преобразует только однозначные read-запросы в проверяемые аргументы."""
+    if tool_name == "search_transactions":
+        query = nlu.parse_transaction_query(text)
+        if query:
+            return {
+                "date_from": query.date_from.isoformat() if query.date_from else None,
+                "date_to": query.date_to.isoformat() if query.date_to else None,
+                "direction": query.direction,
+                "counterparty_query": query.counterparty_query,
+            }
+    elif tool_name == "forecast_finances":
+        query = nlu.parse_forecast_query(text)
+        if query:
+            return {"days": query.days, "history_days": query.history_days}
+    return {}
+
+
 class BankAgent:
     def __init__(self, router: ModelRouter, repo: BankRepository, registry: ToolRegistry,
                  pending: PendingStore, settings: Settings, sms: SmsService | None = None,
@@ -757,6 +775,21 @@ class BankAgent:
                 if payment_request and not read_tool:
                     payment_tools = {"find_counterparty", "check_funds", "prepare_payment", "ask_clarification"}
                     tools = [tool for tool in tools if tool["function"]["name"] in payment_tools]
+            # Для однозначного чтения не тратим один полный inference на
+            # выбор уже известной функции. Инструмент всё равно проходит
+            # через registry/валидацию, а финальный пользовательский текст
+            # формирует Gemma на следующей итерации.
+            if direct_ai and read_tool and not read_complete and not smalltalk:
+                args = _read_tool_args(user_text, read_tool)
+                res = self.registry.execute(read_tool, args, ctx)
+                read_results.append({"tool": read_tool, "ok": res.ok, "result": res.data})
+                add("decision", "Однозначный запрос сразу передан в банковский API", ok=res.ok)
+                add("tool_call", read_tool, ok=res.ok, args=args, result=_short(res.data))
+                history.append({"role": "assistant", "content":
+                                "Данные банковского API: " + json.dumps(res.data, ensure_ascii=False, default=str)})
+                tool_results_seen = True
+                read_complete = True
+                continue
             if final_retry:
                 followup = {"role": "user", "content": "Сформируй финальный ответ сейчас: назови конкретные данные из результата выше."}
                 messages.append(followup)
@@ -770,10 +803,11 @@ class BankAgent:
                     require_tool=(direct_ai and not smalltalk and not tool_results_seen
                                   and _needs_bank_tool(user_text)),
                     final_response=read_complete and read_tool == "get_balance",
+                    response_tokens=(self.s.local_smalltalk_max_tokens if smalltalk else None),
                 )
             except TypeError as exc:
                 if ("local_messages" not in str(exc) and "require_tool" not in str(exc)
-                        and "final_response" not in str(exc)):
+                        and "final_response" not in str(exc) and "response_tokens" not in str(exc)):
                     raise
                 # Совместимость со старыми FakeRouter в тестах.
                 try:
@@ -806,19 +840,7 @@ class BankAgent:
                     # только ради повторения выбора: однозначный read-tool
                     # выполняется через тот же валидируемый реестр.
                     args: dict = {}
-                    if preferred_tool == "search_transactions":
-                        query = nlu.parse_transaction_query(user_text)
-                        if query:
-                            args = {
-                                "date_from": query.date_from.isoformat() if query.date_from else None,
-                                "date_to": query.date_to.isoformat() if query.date_to else None,
-                                "direction": query.direction,
-                                "counterparty_query": query.counterparty_query,
-                            }
-                    elif preferred_tool == "forecast_finances":
-                        query = nlu.parse_forecast_query(user_text)
-                        if query:
-                            args = {"days": query.days, "history_days": query.history_days}
+                    args = _read_tool_args(user_text, preferred_tool)
                     res = self.registry.execute(preferred_tool, args, ctx)
                     read_results.append({"tool": preferred_tool, "ok": res.ok, "result": res.data})
                     add("decision", "Ответ модели без данных отклонён; приложение вызвало инструмент чтения", ok=res.ok)
