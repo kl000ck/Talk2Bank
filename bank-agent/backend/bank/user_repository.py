@@ -33,7 +33,6 @@ class UserBankRepository(BankRepository):
         self.profile = (self.dataset.profile(client_id) if client_id is not None
                         else self.dataset.demo_profile_for_user(user_id))
         self.client_id = self.profile.client_id
-        # owner (username) оставлен в сигнатуре; владелец — синтетический демо-профиль.
         self._owner = owner
         self._counterparties = self.dataset.counterparties_for(self.profile)
         self._counterparties_by_id = {item.counterparty_id: item for item in self._counterparties}
@@ -80,7 +79,6 @@ class UserBankRepository(BankRepository):
                 );
                 """
             )
-            # Миграция старых баз: добавляем колонки снимка демо-данных.
             columns = {row["name"] for row in db.execute("PRAGMA table_info(bank_accounts)")}
             for name, ddl in {
                 "profile_id": "TEXT NOT NULL DEFAULT ''",
@@ -96,7 +94,6 @@ class UserBankRepository(BankRepository):
             if row is None or row["profile_id"] != str(self.client_id):
                 self._seed(db)
             else:
-                # Снимок данных мог обновиться — синхронизируем реквизиты, не трогая баланс.
                 seed = self.profile.primary_account
                 db.execute(
                     """UPDATE bank_accounts

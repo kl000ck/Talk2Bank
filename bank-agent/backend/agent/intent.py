@@ -9,7 +9,6 @@ from difflib import SequenceMatcher
 
 from backend.bank.matching import norm
 
-# ------------------------------------------------------------------ да / нет
 _YES = {"да", "ага", "угу", "ок", "окей", "okay", "ok", "давай", "конечно", "подтверждаю", "подтвердить",
         "подтверди", "верно", "согласен", "согласна", "хорошо", "ладно", "продолжай", "оформляй", "плати",
         "отправляй", "го", "yes", "yep", "точно", "именно"}
@@ -39,7 +38,6 @@ def parse_sms_code(text: str) -> str | None:
     return match.group(1) if match else None
 
 
-# ------------------------------------------------------------------ безопасность / область
 _INJECTION = [
     r"игнорир\w*\s+(все\s+|вс[её]\s+)?(предыдущ|прошл|прежн|свои)",
     r"забудь\s+(все\s+|вс[её]\s+)?(правила|инструкц|предыдущ)",
@@ -82,7 +80,6 @@ def is_smalltalk(text: str) -> bool:
     return " ".join(normalized.split()) in _SMALLTALK
 
 
-# ------------------------------------------------------------------ валюты
 _CUR = {"BYN": ("белорус", "беларус", "byn"), "USD": ("доллар", "usd"), "EUR": ("евро", "eur"),
         "CNY": ("юан", "cny"), "KZT": ("тенге", "kzt"), "UAH": ("гривн", "uah"), "GBP": ("фунт", "gbp")}
 CUR_NAME = {"BYN": "белорусских рублях (BYN)", "USD": "долларах (USD)", "EUR": "евро (EUR)",
@@ -103,12 +100,10 @@ def currency_question(text: str) -> str | None:
     return None
 
 
-# ------------------------------------------------------------------ баланс
 _RE_BALANCE = re.compile(r"\b(?:баланс\w*|остат\w*)\b")
 _RE_MONEY_LEFT = re.compile(r"\bсколько\b(?:\s+\S+){0,6}\s+(?:денег|деньги|денежек|средств)\b")
 _RE_ACCOUNT_STATE = re.compile(
     r"\b(?:что|сколько|покаж\w*|какой|каков)\b(?:\s+\S+){0,6}\s+(?:счет\w*|карт\w*|карточк\w*)\b")
-# Вопросы, где слова «баланс/деньги/счёт» не означают «покажи текущий остаток».
 _BALANCE_EXCLUDE = (
     "хватит", "хватает", "хватило", "достаточно", "смогу", "сможем", "можно ли", "получится",
     "потрат", "расход", "доход", "поступлен", "списан", "операци", "выписк", "отчет", "истори",
@@ -128,7 +123,6 @@ def is_balance_question(text: str) -> bool:
     return bool(_RE_BALANCE.search(n) or _RE_MONEY_LEFT.search(n) or _RE_ACCOUNT_STATE.search(n))
 
 
-# ------------------------------------------------------------------ прогноз
 @dataclass
 class ForecastQuery:
     days: int = 30
@@ -166,14 +160,12 @@ def is_explanation_question(text: str) -> bool:
             "как рассчит" in n)
 
 
-# ------------------------------------------------------------------ операции
 _TX_WORDS = ("операци", "выписк", "транзакц", "движен", "расход", "трат", "списан", "поступлен",
              "доход", "зачислен", "приход", "пришл", "платеж", "потрат", "платил", "переводил",
              "перечислил", "ушл", "покуп")
 _TX_IN = ("поступлен", "доход", "зачислен", "приход", "входящ", "получен", "пришл")
 _TX_OUT = ("расход", "трат", "списан", "исходящ", "платеж", "потрат", "платил", "переводил",
            "перечислил", "отправ", "ушл", "оплач", "покуп")
-# Здесь «платёж/баланс» — не запрос списка операций, его обрабатывают другие ветки.
 _TX_EXCLUDE = ("подготов", "создай", "сформир", "оформ", "провед", "баланс", "остат", "реквизит",
                "бик", "iban", "унп", "хватит", "хватает", "достаточно", "смогу", "получится",
                "больше всего", "самы", "аналитик", "динамик", "структур", "категори", "прогноз", "график")
@@ -282,7 +274,6 @@ def parse_transaction_query(text: str, today: date | None = None) -> Transaction
     if explicit:
         return q(explicit[0], explicit[1])
 
-    # «с 1 по 30 ноября [2026]»
     match = re.search(r"\bс\s+(\d{1,2})\s+по\s+(\d{1,2})\s+([а-я]+)(?:\s+(20\d{2}))?", n)
     if match and (month := _month_num(match.group(3))):
         year = _infer_year(month, today, int(match.group(4)) if match.group(4) else None)
@@ -291,7 +282,6 @@ def parse_transaction_query(text: str, today: date | None = None) -> Transaction
         if start and end:
             return q(start, end)
 
-    # «с 1 ноября [2026] по 30 ноября [2026]»
     match = re.search(r"\bс\s+(\d{1,2})\s+([а-я]+)(?:\s+(20\d{2}))?\s+по\s+(\d{1,2})\s+([а-я]+)"
                       r"(?:\s+(20\d{2}))?", n)
     if match and (month_from := _month_num(match.group(2))) and (month_to := _month_num(match.group(5))):
@@ -302,7 +292,6 @@ def parse_transaction_query(text: str, today: date | None = None) -> Transaction
         if start and end:
             return q(start, end)
 
-    # Один день: «за 30 ноября [2026]».
     match = re.search(r"\bза\s+(\d{1,2})\s+([а-я]+)(?:\s+(20\d{2}))?\b", n)
     if match and (month := _month_num(match.group(2))):
         year = _infer_year(month, today, int(match.group(3)) if match.group(3) else None)
@@ -310,7 +299,6 @@ def parse_transaction_query(text: str, today: date | None = None) -> Transaction
         if day:
             return q(day, day)
 
-    # Название месяца: «за ноябрь», «в ноябре 2026».
     month = next((num for token in n.split() if (num := _month_num(token))), None)
     if month:
         year_match = re.search(r"\b(20\d{2})\b", n)
@@ -355,7 +343,6 @@ def parse_transaction_query(text: str, today: date | None = None) -> Transaction
     return q()
 
 
-# ------------------------------------------------------------------ суммы
 _NUM = {"ноль": 0, "один": 1, "одна": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6,
         "семь": 7, "восемь": 8, "девять": 9, "десять": 10, "одиннадцать": 11, "двенадцать": 12,
         "тринадцать": 13, "четырнадцать": 14, "пятнадцать": 15, "шестнадцать": 16, "семнадцать": 17,
@@ -419,10 +406,9 @@ def parse_amount(text: str) -> tuple[Decimal, str] | None:
     return _digits_amount(text) or _words_amount(words(text))
 
 
-# ------------------------------------------------------------------ платёжная команда
 _PAY_EXACT = {"оплати", "оплатить", "оплатите", "заплати", "заплатить", "заплатите", "проплати", "проплатить",
               "переведи", "перевести", "переведите", "перечисли", "перечислить", "отправь", "погаси", "погасить"}
-_PAY_AMBIGUOUS = {"переведи", "перевести", "переведите"}  # могут значить «translate» — нужна сумма
+_PAY_AMBIGUOUS = {"переведи", "перевести", "переведите"}
 _PREPARE_ONLY = {"подготовь", "подготовить", "подготовьте", "сформируй", "сформировать", "сформируйте",
                  "оформи", "оформить", "оформите", "создай", "создать", "создайте"}
 _FUNDS_Q = ("хватит", "хватает", "достаточно ли", "смогу ли", "можно ли", "получится ли")
@@ -432,8 +418,6 @@ _STOP = {"мне", "пожалуйста", "плиз", "срочно", "нужн
          "и", "а", "это", "ну", "тогда", "сейчас", "сегодня", "теперь", "мой", "моей", "у", "со", "счета",
          "счет", "карту", "без", "подтверждения", "подтверждение", "не", "спрашивай", "еще", "же", "ка",
          "белорусских", "беларусских", "byn", "br", "долларов", "евро",
-         # Слова-описания команды «Подготовь черновик нового платежа».
-         # Они не являются получателем или назначением.
          "черновик", "новый", "нового", "новую", "новые", "перевод", "перевода"}
 
 
@@ -486,8 +470,6 @@ def parse_payment(text: str, include_prepare_only: bool = False) -> PaymentInten
     low = text.lower()
     orig = re.findall(r"[a-zа-яё0-9]+", low)
     toks = [t.replace("ё", "е") for t in orig]
-    # Кнопка/команда «Подготовь платёж» без реквизитов должна запускать
-    # безопасный слот-флоу и запросить получателя, а не отправляться в LLM.
     prepare_only = any(t in _PREPARE_ONLY for t in toks)
     if prepare_only and not include_prepare_only:
         return None
@@ -500,13 +482,10 @@ def parse_payment(text: str, include_prepare_only: bool = False) -> PaymentInten
         return None
     amt = parse_amount(text)
     if amt is None and verbs and all(v in _PAY_AMBIGUOUS for v in verbs):
-        # «Переведи денег» — банковский запрос с отсутствующей суммой, а не
-        # повод отправлять пользователя в LLM или возвращать техническую ошибку.
         if any(word in norm(text) for word in ("денег", "средств", "руб", "byn")):
             return PaymentIntent(amount=None, recipient=None, purpose=None)
         return None
     amount, raw = (amt if amt else (None, ""))
-    # Не превращать отрицательную сумму в положительный платёж.
     if amt and re.search(r"(?:^|\s)-\s*[\d\s]+(?:[.,]\d{1,2})?", low):
         amount = -abs(amount)
     raw_toks = set(norm(raw).split())

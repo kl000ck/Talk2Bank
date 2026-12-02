@@ -57,8 +57,6 @@ class SmsService:
         masked = mask_phone(phone)
 
         if self.settings.sms_provider == "mock":
-            # Код не попадает в лог. В демо он возвращается только отдельным
-            # полем API, а в production mock вообще должен быть выключен.
             logger.info("SMS (mock) имитирована для %s", masked)
             return SmsDelivery(
                 provider="mock",

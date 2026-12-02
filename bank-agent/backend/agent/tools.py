@@ -18,7 +18,6 @@ from backend.schemas import PendingAction
 from backend.sms import SmsService
 
 
-# ---------- схемы аргументов ----------
 class NoArgs(BaseModel):
     pass
 
@@ -57,7 +56,6 @@ class AskClarificationArgs(BaseModel):
     options: list[str] = Field(default_factory=list, description="Варианты ответа, если есть")
 
 
-# ---------- результат и контекст ----------
 @dataclass
 class ToolContext:
     repo: BankRepository
@@ -72,7 +70,7 @@ class ToolContext:
 class ToolResult:
     data: dict[str, Any]
     ok: bool = True
-    terminal: Literal["clarification", "confirmation"] | None = None  # останавливает цикл агента
+    terminal: Literal["clarification", "confirmation"] | None = None
     pending_action: PendingAction | None = None
 
 
@@ -93,7 +91,10 @@ def _dec(x: float | None) -> Decimal | None:
     return None if x is None else Decimal(str(x))
 
 
-# ---------- обработчики ----------
+def _dump_model(value) -> dict:
+    return value.model_dump(mode="json")
+
+
 def get_balance(_: NoArgs, c: ToolContext) -> ToolResult:
     acc = c.repo.get_account()
     return ToolResult(acc.model_dump(mode="json"))
@@ -113,10 +114,10 @@ def find_counterparty(a: FindCounterpartyArgs, c: ToolContext) -> ToolResult:
     ambiguous=true — несколько равноценных, нужен ОДИН вопрос пользователю."""
     found = c.repo.find_counterparties(a.query)
     p = pick(rank(a.query, found))
-    dump = lambda x: x.model_dump(mode="json")  # noqa: E731
     return ToolResult({"count": len(found), "ambiguous": p.ambiguous,
-                       "best": dump(p.best) if p.best else None,
-                       "tied": [dump(x) for x in p.tied], "matches": [dump(x) for x in found],
+                       "best": _dump_model(p.best) if p.best else None,
+                       "tied": [_dump_model(x) for x in p.tied],
+                       "matches": [_dump_model(x) for x in found],
                        "hint": "ambiguous=true — вызови ask_clarification со списком tied." if p.ambiguous else ""})
 
 
@@ -131,10 +132,8 @@ def prepare_payment(a: PreparePaymentArgs, c: ToolContext) -> ToolResult:
     if amount > Decimal(str(c.settings.max_payment_amount)):
         return ToolResult({"error": "LIMIT_EXCEEDED",
                            "message": f"Сумма превышает лимит {c.settings.max_payment_amount:,.0f} BYN."}, ok=False)
-    draft = c.repo.create_payment_draft(a.counterparty_id, amount, a.purpose)  # BankError ловится выше
+    draft = c.repo.create_payment_draft(a.counterparty_id, amount, a.purpose)
     action = c.pending.create(c.session_id, draft)
-    # ВАЖНО: здесь только API подготовки черновика. Ни телефон, ни SMS, ни
-    # платёжный endpoint до явного подтверждения пользователя не затрагиваются.
     return ToolResult({"status": "awaiting_user_confirmation", "action_id": action.action_id,
                        "draft": draft.model_dump(mode="json"),
                        "note": "Черновик подготовлен. Платёж НЕ отправлен и НЕ проведён."},
@@ -151,8 +150,6 @@ def forecast_finances(a: ForecastArgs, c: ToolContext) -> ToolResult:
     account = c.repo.get_account()
     start = today - timedelta(days=a.history_days - 1)
     transactions = c.repo.search_transactions(start, today, direction="any")
-    # Если снимок данных старше текущей даты и окно оказалось пустым, не
-    # выдаём ложное «нулевые расходы»: используем доступную историю целиком.
     fallback = False
     if not transactions:
         transactions = c.repo.search_transactions(direction="any")
@@ -208,7 +205,6 @@ def ask_clarification(a: AskClarificationArgs, _: ToolContext) -> ToolResult:
     return ToolResult({"question": a.question, "options": a.options}, terminal="clarification")
 
 
-# ---------- реестр ----------
 class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, Tool] = {}
@@ -238,9 +234,9 @@ class ToolRegistry:
             return tool.handler(tool.args_model.model_validate(args), ctx)
         except BankError as e:
             return ToolResult({"error": e.code, "message": e.message}, ok=False)
-        except ValueError as e:  # включая pydantic.ValidationError
+        except ValueError as e:
             return ToolResult({"error": "INVALID_ARGUMENTS", "message": str(e)[:400]}, ok=False)
-        except Exception as e:  # непредвиденный сбой инструмента не должен ломать историю диалога
+        except Exception as e:
             return ToolResult({"error": "TOOL_FAILURE", "message": f"{type(e).__name__}"}, ok=False)
 
 

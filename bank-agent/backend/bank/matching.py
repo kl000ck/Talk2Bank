@@ -40,10 +40,6 @@ def rank(query: str, items: Sequence[Any]) -> list[tuple[int, Any]]:
     """Возвращает [(extras, item)] по возрастанию extras. extras = сколько «лишних» слов в названии
     (у «Альфа» 0, у «Альфа-Опт» 1) — точное совпадение побеждает частичное."""
     q = query.strip()
-    # УНП белорусских организаций в предоставленном наборе — 9 цифр;
-    # допускаем также более длинные идентификаторы, если их вернёт другой
-    # банковский адаптер. Числовой запрос всегда должен быть exact-match:
-    # нечёткое совпадение по похожему названию здесь недопустимо.
     if re.fullmatch(r"\d{9,12}", q):
         return [(0, i) for i in items if getattr(i, "inn", None) == q]
     qt = tokens(q)
@@ -60,9 +56,9 @@ def rank(query: str, items: Sequence[Any]) -> list[tuple[int, Any]]:
 
 @dataclass
 class Pick:
-    best: Any | None          # однозначный победитель
-    tied: list[Any]           # при неоднозначности — равноценные варианты
-    alternatives: list[Any]   # менее точные совпадения (показываем пользователю)
+    best: Any | None
+    tied: list[Any]
+    alternatives: list[Any]
     ambiguous: bool
 
 

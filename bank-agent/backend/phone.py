@@ -18,9 +18,9 @@ def normalize_phone(value: str) -> str:
     if not _PHONE_CHARS_RE.fullmatch(raw):
         raise ValueError("Телефон может содержать только цифры, пробелы, +, скобки и дефисы")
     digits = re.sub(r"\D", "", raw)
-    if len(digits) == 10:  # 9001234567 -> +79001234567
+    if len(digits) == 10:
         digits = "7" + digits
-    elif len(digits) == 11 and digits[0] == "8":  # 89001234567 -> +79001234567
+    elif len(digits) == 11 and digits[0] == "8":
         digits = "7" + digits[1:]
     if not 10 <= len(digits) <= 15:
         raise ValueError("Введите корректный номер телефона")

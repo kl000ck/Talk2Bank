@@ -67,9 +67,6 @@ def repair_local_tool_call(content: str | None) -> Any | None:
         return None
 
     calls = extract_pseudo_calls(text)
-    # ``arguments is None`` означает, что аргументы были переданы, но не
-    # разобраны (например, ``getBalance(not-json)``); такой вызов нельзя
-    # превращать в безаргументный инструмент.
     known_calls = [call for call in calls if call.known and call.arguments is not None]
     if not known_calls:
         return None
@@ -151,9 +148,6 @@ def _clean_rewrite(raw: str) -> str:
 class ModelRouter:
     def __init__(self, s: Settings):
         self.s = s
-        # Основной production-путь: модель сама отвечает на каждый новый
-        # запрос и сама выбирает инструменты. Отдельные classify/understand/
-        # rewrite-вызовы не добавляются перед основным ответом.
         self.ai_first = True
         self.external = (OpenAI(api_key=s.external_api_key, base_url=s.external_base_url or None,
                                 timeout=s.external_timeout_s, max_retries=s.external_max_retries)
@@ -162,16 +156,12 @@ class ModelRouter:
                              timeout=s.local_timeout_s, max_retries=0)
                       if s.enable_local_fallback else None)
 
-    # ---------- низкоуровневый вызов ----------
     def _call(self, client: OpenAI, model: str, label: str, messages: list[dict],
               tools: list[dict] | None, require_tool: bool = False, **kw: Any):
         params: dict[str, Any] = {"model": model, "messages": messages, "temperature": 0, **kw}
         if tools:
             params["tools"] = tools
             if require_tool:
-                # Ollama поддерживает OpenAI-compatible tool_choice. Для
-                # банковского вопроса модель обязана получить данные через
-                # API, а не сочинять баланс/операции обычным текстом.
                 params["tool_choice"] = "required"
         t0 = time.perf_counter()
         resp = client.chat.completions.create(**params)
@@ -181,7 +171,6 @@ class ModelRouter:
                   tool_calls=len(msg.tool_calls or []))
         return msg
 
-    # ---------- порядок моделей ----------
     def candidates(self) -> list[tuple[str, OpenAI, str]]:
         """Доступные модели в порядке приоритета: (label, client, model_name)."""
         external = ("external", self.external, self.s.external_model) if self.external else None
@@ -193,7 +182,6 @@ class ModelRouter:
         candidates = self.candidates()
         return candidates[0][0] if candidates else None
 
-    # ---------- оркестрация с переключением провайдера при ошибке ----------
     def orchestrate(self, messages: list[dict], tools: list[dict],
                     local_messages: list[dict] | None = None,
                     require_tool: bool = False,
@@ -222,17 +210,12 @@ class ModelRouter:
             try:
                 call_options = {}
                 if label == "local":
-                    # Локальная Gemma на CPU заметно медленнее при лишних
-                    # токенах. Tool-вызову и small-talk не нужен длинный текст.
                     call_options["max_tokens"] = response_tokens or (
                         self.s.local_final_max_tokens
                         if final_response else
                         self.s.local_tool_max_tokens
                         if require_tool else self.s.local_max_tokens
                     )
-                    # Ollama выгружает модель после короткого keep-alive по
-                    # умолчанию. Передаём настройки только local-клиенту;
-                    # OpenAI-compatible серверы игнорируют их в legacy пути.
                     call_options["extra_body"] = {
                         "keep_alive": self.s.local_keep_alive,
                         "options": {"num_ctx": self.s.local_context},
@@ -253,7 +236,6 @@ class ModelRouter:
                           detail=str(e)[:300])
         raise LLMUnavailableError("Ни внешняя, ни локальная модель недоступны.")
 
-    # ---------- нулевой запрос: формализация ----------
     def formalize(self, text: str) -> str:
         """Переформулирует запрос в формальный банковский язык.
 
@@ -305,7 +287,6 @@ class ModelRouter:
                           error=type(exc).__name__)
         return UnderstandingResult(normalized_request=original, source="fallback")
 
-    # ---------- классификатор (локальная модель, при сбое — внешняя, затем эвристика) ----------
     def classify(self, text: str) -> IntentResult:
         msgs = [{"role": "system", "content": CLASSIFIER_PROMPT}, {"role": "user", "content": text}]
         for client, model, label in ((self.local, self.s.local_model, "local"),
@@ -318,7 +299,6 @@ class ModelRouter:
                 return IntentResult.model_validate(json.loads(m.group(0)) if m else {})
             except (openai.OpenAIError, ValueError) as e:
                 log_event("classifier_error", level=30, model=label, error=type(e).__name__)
-        # Fail-open: платежи всё равно защищены подтверждением
         return IntentResult(intent="other_banking", safe=True, source="fallback")
 
     def health(self, deep: bool = False) -> dict[str, Any]:

@@ -21,7 +21,7 @@ D = Decimal
 class MockBankRepository(BankRepository):
     def __init__(self, outage: bool = False, client_id: int | None = None,
                  outage_operation: str = "all"):
-        self.outage = outage  # имитация недоступности банка (для демо обработки ошибок)
+        self.outage = outage
         self.outage_operation = outage_operation
         dataset = get_dataset()
         self.client_id = client_id or dataset.demo_client_ids[0]
@@ -40,7 +40,7 @@ class MockBankRepository(BankRepository):
         )
         self._counterparties = dataset.counterparties_for(self.profile)
         self._transactions = list(self.profile.transactions)
-        self._executed: dict[str, PaymentResult] = {}  # idempotency_key -> результат
+        self._executed: dict[str, PaymentResult] = {}
 
     def _check_available(self, operation: str) -> None:
         blocked = self.outage and self.outage_operation in ("all", operation)
@@ -107,7 +107,7 @@ class MockBankRepository(BankRepository):
 
     def execute_payment(self, draft: PaymentDraft) -> PaymentResult:
         self._check_available("execute_payment")
-        if draft.idempotency_key in self._executed:  # защита от двойного списания
+        if draft.idempotency_key in self._executed:
             return self._executed[draft.idempotency_key]
         if draft.amount > self._account.balance:
             raise BankError("INSUFFICIENT_FUNDS", "За время подтверждения баланс изменился — средств не хватает.")

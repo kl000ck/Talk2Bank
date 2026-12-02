@@ -28,12 +28,11 @@ class PendingAction(BaseModel):
     draft: PaymentDraft
     created_at: datetime
     status: Literal["awaiting_confirmation", "awaiting_sms", "pending", "confirmed", "cancelled", "expired", "failed"] = "awaiting_confirmation"
-    # До явного «да» SMS/API-подтверждение не запускается.
     sms_required: bool = False
-    phone_masked: str | None = None              # +37 ••• •••-45-67
-    phone: str = Field(default="", exclude=True, repr=False)  # только внутри сервера, в API не попадает
+    phone_masked: str | None = None
+    phone: str = Field(default="", exclude=True, repr=False)
     sms_sent_at: datetime | None = None
-    sms_debug_code: str | None = None            # только mock + SMS_DEBUG/TEST_MODE
+    sms_debug_code: str | None = None
     sms_attempts_left: int | None = None
 
 
@@ -59,7 +58,7 @@ class ChatResponse(BaseModel):
     explanation: str = ""
     steps: list[StepRecord] = Field(default_factory=list)
     pending_action: PendingAction | None = None
-    resolved_action: ConfirmResponse | None = None  # платёж подтверждён/отменён текстом «да/нет» или SMS-кодом
+    resolved_action: ConfirmResponse | None = None
 
 
 class ConfirmRequest(BaseModel):

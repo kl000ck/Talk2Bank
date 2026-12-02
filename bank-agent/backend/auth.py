@@ -121,7 +121,6 @@ class AuthStore:
                 );
                 """
             )
-            # Миграция для баз, созданных до появления SMS-подтверждения.
             columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
             if "phone" not in columns:
                 db.execute("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
@@ -240,7 +239,6 @@ class AuthStore:
         return [json.loads(row["payload"]) for row in rows]
 
     def save_chat_history(self, user_id: int, session_id: str, history: list[dict]) -> None:
-        # История ограничена политикой агента и хранится атомарно.
         with self._connect() as db:
             db.execute("DELETE FROM chat_history WHERE user_id = ? AND session_id = ?", (user_id, session_id))
             db.executemany(

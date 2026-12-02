@@ -62,7 +62,6 @@ async function api(path, options = {}) {
     try {
       message = (await response.json()).detail || message;
     } catch {
-      /* plain response */
     }
     const error = new Error(message);
     error.status = response.status;

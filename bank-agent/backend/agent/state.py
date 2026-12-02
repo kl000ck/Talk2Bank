@@ -5,7 +5,7 @@ from typing import Literal
 
 @dataclass
 class Option:
-    name: str            # .name нужен matching.rank
+    name: str
     counterparty_id: str
 
 
@@ -17,8 +17,8 @@ class PaymentSlots:
     purpose_words: list[str] = field(default_factory=list)
     cp_id: str | None = None
     cp_name: str | None = None
-    alts: list[str] = field(default_factory=list)   # похожие получатели — покажем в подтверждении
-    note: str = ""                                   # как определили получателя
+    alts: list[str] = field(default_factory=list)
+    note: str = ""
     no_confirm_phrase: bool = False
 
 

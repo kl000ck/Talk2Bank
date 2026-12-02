@@ -19,9 +19,7 @@ CANONICAL_TOOLS = (
     "ask_clarification",
 )
 
-# Ключ — имя без разделителей и в нижнем регистре (см. _key).
 _ALIASES: dict[str, str] = {
-    # get_balance
     "getbalance": "get_balance",
     "balance": "get_balance",
     "getaccountbalance": "get_balance",
@@ -34,7 +32,6 @@ _ALIASES: dict[str, str] = {
     "currentbalance": "get_balance",
     "showbalance": "get_balance",
     "accountinfo": "get_balance",
-    # search_transactions
     "searchtransactions": "search_transactions",
     "transactions": "search_transactions",
     "gettransactions": "search_transactions",
@@ -52,7 +49,6 @@ _ALIASES: dict[str, str] = {
     "history": "search_transactions",
     "payments": "search_transactions",
     "getpayments": "search_transactions",
-    # find_counterparty
     "findcounterparty": "find_counterparty",
     "searchcounterparty": "find_counterparty",
     "getcounterparty": "find_counterparty",
@@ -60,16 +56,13 @@ _ALIASES: dict[str, str] = {
     "findrecipient": "find_counterparty",
     "resolvecounterparty": "find_counterparty",
     "searchcontractor": "find_counterparty",
-    # check_funds
     "checkfunds": "check_funds",
     "fundscheck": "check_funds",
     "checkbalance": "check_funds",
     "verifyfunds": "check_funds",
     "checkavailablefunds": "check_funds",
-    # forecast_finances
     "forecastfinances": "forecast_finances",
     "financialforecast": "forecast_finances",
-    # prepare_payment
     "preparepayment": "prepare_payment",
     "createpayment": "prepare_payment",
     "makepayment": "prepare_payment",
@@ -77,7 +70,6 @@ _ALIASES: dict[str, str] = {
     "preparepaymentdraft": "prepare_payment",
     "initiatepayment": "prepare_payment",
     "createpaymentdraft": "prepare_payment",
-    # ask_clarification
     "askclarification": "ask_clarification",
     "clarify": "ask_clarification",
     "askquestion": "ask_clarification",
@@ -92,8 +84,8 @@ def _key(name: str) -> str:
     value = (name or "").strip().strip("`'\"")
     if not value:
         return ""
-    value = value.split(".")[-1]  # functions.get_balance → get_balance
-    value = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", value)  # getBalance → get_Balance
+    value = value.split(".")[-1]
+    value = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", value)
     value = re.sub(r"[^0-9A-Za-z_]+", "", value).lower()
     for prefix in ("tool", "function", "call"):
         if value.startswith(prefix) and len(value) > len(prefix):
@@ -101,8 +93,6 @@ def _key(name: str) -> str:
     for suffix in ("tool", "function", "call"):
         if value.endswith(suffix) and len(value) > len(suffix):
             value = value[: -len(suffix)]
-    # Таблицы канонических имён и алиасов используют ключи без разделителей:
-    # getBalance, get_balance и functions.get_balance должны совпадать.
     return value.replace("_", "")
 
 

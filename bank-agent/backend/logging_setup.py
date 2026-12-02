@@ -9,7 +9,6 @@ from typing import Any
 
 from backend.config import Settings
 
-# session_id подмешивается во все события автоматически
 session_ctx: contextvars.ContextVar[str | None] = contextvars.ContextVar("session_id", default=None)
 
 _LOGGER = logging.getLogger("bank_agent")

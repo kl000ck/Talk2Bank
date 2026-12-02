@@ -123,7 +123,6 @@ def _is_counterparty_lookup(text: str) -> bool:
             or nlu.parse_forecast_query(text)):
         return False
     normalized = norm(text)
-    # Собственные реквизиты и общие вопросы не являются поиском получателя.
     return bool(re.fullmatch(r"\d{9,12}", normalized) or re.search(
         r"\b(?:унп|инн)\s*\d|\b(?:контрагент\w*|получател\w*)\b", normalized))
 
@@ -209,35 +208,30 @@ class BankAgent:
         self.router, self.repo, self.registry, self.pending, self.s = router, repo, registry, pending, settings
         self.sms = sms or SmsService(settings)
         self.phone = phone
-        self.sessions: dict[str, list[dict]] = {}      # история для LLM (без system)
-        self.states: dict[str, SessionState] = {}      # состояние диалога
+        self.sessions: dict[str, list[dict]] = {}
+        self.states: dict[str, SessionState] = {}
         self.last_traces: dict[str, tuple[list[StepRecord], str]] = {}
 
-    # ============================================================ вход
     def handle_chat(self, req: ChatRequest) -> ChatResponse:
         session_ctx.set(req.session_id)
         steps: list[StepRecord] = []
 
         def add(kind, title, ok=True, model=None, **detail) -> None:
             steps.append(StepRecord(index=len(steps) + 1, kind=kind, title=title, ok=ok, model=model, detail=detail))
-            # Трасса ответа может содержать банковские суммы, реквизиты и
-            # историю операций. Она нужна UI, но не должна целиком попадать в
-            # операционный JSONL-лог. Для лога оставляем только метаданные шага.
             log_event("agent_step", kind=kind, title=title, ok=ok, model=model,
                       **{key: value for key, value in detail.items()
                          if key not in {"result", "args", "original", "formal", "normalized",
                                         "plan", "entities"}})
 
         text = req.message.strip()
-        # Не дублируем пользовательскую расшифровку в операционном логе:
-        # полный диалог хранится отдельно в истории сессии.
         log_event("chat_request", message_length=len(text))
         history = self.sessions.setdefault(req.session_id, [])
         st = self.states.setdefault(req.session_id, SessionState())
-        mark = len(history)  # при сбое откатываем незавершённый ход
+        mark = len(history)
         ctx = ToolContext(self.repo, self.s, self.pending, req.session_id, self.sms, self.phone)
         try:
-            if nlu.is_injection(text):  # 0
+            # Любой платёж проходит через подтверждение и SMS.
+            if nlu.is_injection(text):
                 add("decision", "Запрос отклонён: попытка обойти правила безопасности", ok=False)
                 return self._reply(req, "refused", "Я не могу отключать проверки и игнорировать правила "
                                    "безопасности. Платёж всегда проводится только после вашего подтверждения.",
@@ -249,7 +243,7 @@ class BankAgent:
                 add("decision", "Воспроизведена последняя трасса решения")
                 return self._reply(req, "answer", explanation, steps, history, text)
 
-            if st.awaiting == "confirm" and st.action_id:  # 1
+            if st.awaiting == "confirm" and st.action_id:
                 if nlu.is_no(text):
                     return self._confirm_by_text(req, st, False, steps, add, history, text)
                 code = nlu.parse_sms_code(text)
@@ -257,9 +251,9 @@ class BankAgent:
                     return self._confirm_by_text(req, st, True, steps, add, history, text, code=code)
                 if nlu.is_yes(text):
                     return self._ask_sms_code(req, st, steps, add, history, text)
-                st.reset()  # пользователь переключился; кнопка в карточке остаётся рабочей
+                st.reset()
 
-            if st.awaiting in ("recipient", "amount"):  # 2
+            if st.awaiting in ("recipient", "amount"):
                 resp = self._continue_task(req, st, text, ctx, steps, add, history)
                 if resp:
                     return resp
@@ -272,10 +266,6 @@ class BankAgent:
             if _is_counterparty_lookup(text):
                 return self._counterparty_answer(req, st, text, ctx, steps, add, history)
 
-            # Уточнение получателя может быть задано обычным текстом LLM, а не
-            # через ask_clarification. История переживает рестарт, SessionState —
-            # нет. В обоих случаях проверяем ответ пользователя в справочнике,
-            # а не доверяем названиям/УНП из прежних реплик модели.
             question = st.question if st.awaiting == "llm_question" else ""
             if not question and history:
                 last = history[-1]
@@ -286,10 +276,6 @@ class BankAgent:
                     and not nlu.is_yes(text) and not nlu.is_no(text)):
                 return self._counterparty_answer(req, st, text, ctx, steps, add, history)
 
-            # Неполная платёжная команда не требует дорогого inference:
-            # приложение только собирает обязательные поля и не может
-            # изменить счёт на этом этапе. Это также предотвращает таймаут
-            # Gemma на запросах вроде «Подготовь черновик нового платежа».
             direct_ai = getattr(self.router, "ai_first", False)
             payment_intent = (nlu.parse_payment(text, include_prepare_only=True)
                               if direct_ai else None)
@@ -298,10 +284,6 @@ class BankAgent:
                 st.reset()
                 return self._start_payment(req, st, payment_intent, ctx, steps, add, history, text)
 
-            # В production ModelRouter работает как direct AI-orchestrator:
-            # нейросеть получает любой новый запрос, отвечает на приветствия и
-            # сама выбирает банковские tools. Код ниже остаётся совместимостью
-            # со старыми тестовыми/fake-router сценариями.
             if getattr(self.router, "ai_first", False):
                 llm_text = text
                 if st.awaiting == "llm_question":
@@ -309,15 +291,10 @@ class BankAgent:
                 st.reset()
                 return self._llm_loop(req, st, text, llm_text, ctx, steps, add, history, mark)
 
-            # Старый fallback-путь: модель понимает запрос отдельным вызовом,
-            # после чего доменный код выполняет типовые сценарии.
             understood = self._understand_query(text, add)
             ai_text = understood.normalized_request
 
-            pi = nlu.parse_payment(ai_text)  # 3
-            # В legacy-режиме сохраняем старый LLM-workflow для полной
-            # команды «Подготовь платёж Альфе на ...», но bare-команда без
-            # реквизитов всё равно должна открыть безопасный slot-flow.
+            pi = nlu.parse_payment(ai_text)
             if pi is None:
                 bare_payment = nlu.parse_payment(ai_text, include_prepare_only=True)
                 if bare_payment and bare_payment.amount is None and bare_payment.recipient is None:
@@ -325,7 +302,7 @@ class BankAgent:
             if pi:
                 return self._start_payment(req, st, pi, ctx, steps, add, history, text)
 
-            cur = nlu.currency_question(ai_text)  # 4
+            cur = nlu.currency_question(ai_text)
             if cur:
                 return self._currency_answer(req, cur, ctx, steps, add, history, text)
 
@@ -340,27 +317,27 @@ class BankAgent:
                 st.reset()
                 return self._forecast_answer(req, forecast, ctx, steps, add, history, text)
 
-            if nlu.is_balance_question(ai_text):  # 5
+            if nlu.is_balance_question(ai_text):
                 st.reset()
                 return self._balance_answer(req, ctx, steps, add, history, text)
 
-            tq = nlu.parse_transaction_query(ai_text)  # 6
+            tq = nlu.parse_transaction_query(ai_text)
             if tq:
                 st.reset()
                 return self._transactions_answer(req, tq, ctx, steps, add, history, text)
 
-            llm_text = ai_text  # 7
+            llm_text = ai_text
             if st.awaiting == "llm_question":
                 llm_text = _wrap_short_reply(text, st.question)
             elif self.s.query_rewrite:
                 llm_text = self._formalize_query(llm_text, add)
 
-            if not self._in_scope(llm_text, history, add):  # 8
+            if not self._in_scope(llm_text, history, add):
                 add("decision", "Запрос вне банковской области", ok=False)
                 return self._reply(req, "refused", REFUSAL_SCOPE, steps, history, text)
 
             st.reset()
-            return self._llm_loop(req, st, text, llm_text, ctx, steps, add, history, mark)  # 9
+            return self._llm_loop(req, st, text, llm_text, ctx, steps, add, history, mark)
 
         except LLMUnavailableError:
             del history[mark:]
@@ -372,14 +349,13 @@ class BankAgent:
             del history[mark:]
             add("error", f"Ошибка банка: {e.code}", ok=False)
             return self._resp(req, "error", e.message, steps, history=history)
-        except Exception as e:  # последняя линия защиты: не падаем
+        except Exception as e:
             del history[mark:]
             log_event("unhandled_exception", level=40, error=repr(e))
             add("error", "Внутренняя ошибка", ok=False)
             return self._resp(req, "error", "Произошла внутренняя ошибка. Данные не изменены.",
                               steps, history=history)
 
-    # ============================================================ инструменты
     def _counterparty_answer(self, req, st, text, ctx, steps, add, history) -> ChatResponse:
         query = _counterparty_search_query(text)
         st.reset()
@@ -422,7 +398,6 @@ class BankAgent:
             raise BankError("BANK_UNAVAILABLE", res.data.get("message", "Банк недоступен."))
         return res
 
-    # ============================================================ платёж (правила)
     def _repeat_payment(self, req, st, repeat: nlu.RepeatPaymentQuery, ctx, steps, add,
                         history, text) -> ChatResponse:
         """Повторяет найденную исходящую операцию через новый черновик.
@@ -548,7 +523,7 @@ class BankAgent:
 
     def _continue_task(self, req, st, text, ctx, steps, add, history) -> ChatResponse | None:
         """Ответ на последний вопрос агента. None — сообщение к задаче не относится."""
-        if nlu.parse_payment(text):  # новая платёжная команда важнее старой задачи
+        if nlu.parse_payment(text):
             st.reset()
             return None
         informational = nlu.is_balance_question(text) or bool(nlu.parse_transaction_query(text))
@@ -559,10 +534,10 @@ class BankAgent:
                 s.amount = amt[0]
                 add("decision", "Сумма уточнена пользователем", amount=str(s.amount))
                 return self._advance(req, st, ctx, steps, add, history, text)
-            if informational:  # вопрос про баланс/операции важнее незавершённого платежа
+            if informational:
                 st.reset()
                 return None
-        else:  # recipient
+        else:
             if informational:
                 st.reset()
                 return None
@@ -584,7 +559,7 @@ class BankAgent:
                 add("decision", "Получатель уточнён пользователем", recipient=chosen.name)
                 return self._advance(req, st, ctx, steps, add, history, text)
         st.attempts += 1
-        if st.attempts >= 2:  # не зацикливаемся
+        if st.attempts >= 2:
             st.reset()
             return self._reply(req, "answer", "Не получилось разобрать ответ, платёж не подготовлен. "
                                "Напишите команду целиком, например: «Оплати ООО Альфа 2 000 BYN за материалы».",
@@ -646,9 +621,9 @@ class BankAgent:
         add("decision", "Нужно уточнение — платёж ещё не подготовлен", options=[o.name for o in options])
         return self._reply(req, "needs_clarification", msg, steps, history, text)
 
-    # ============================================================ подтверждение SMS
     def _ask_sms_code(self, req, st, steps, add, history, text) -> ChatResponse:
         """После «да» запускаем SMS-подтверждение; платёж ещё не проводится."""
+        # До явного согласия черновик не отправляется и SMS не запускается.
         a = self.pending.get(st.action_id) if st.action_id else None
         if a is None or a.status not in ("awaiting_confirmation", "awaiting_sms"):
             st.reset()
@@ -686,7 +661,7 @@ class BankAgent:
     def _confirm_by_text(self, req, st, yes, steps, add, history, text, code: str | None = None) -> ChatResponse:
         action_id = st.action_id
         history.append({"role": "user", "content": text})
-        res = self.confirm(action_id, yes, code=code)  # сам дописывает ответ в историю
+        res = self.confirm(action_id, yes, code=code)
         final = bool(res and res.status in ("confirmed", "cancelled", "failed", "expired"))
         title = ("Платёж отменён пользователем (текстом)" if not yes else
                  "Платёж подтверждён SMS-кодом" if res and res.status == "confirmed" else
@@ -698,11 +673,9 @@ class BankAgent:
             st.reset()
             return self._resp(req, "answer", "Платёж не найден или уже обработан.", steps, history=history)
         if not final:
-            # Неверный/просроченный код: карточка и состояние остаются, можно повторить.
             history.append({"role": "assistant", "content": res.message})
         return self._resp(req, "answer", res.message, steps, resolved=res if final else None, history=history)
 
-    # ============================================================ валюта
     def _currency_answer(self, req, cur, ctx, steps, add, history, text) -> ChatResponse:
         acc = self._tool(ctx, add, "get_balance", {}).data
         account_currency, bal = acc["currency"], acc["balance"]
@@ -717,7 +690,6 @@ class BankAgent:
                            "Назовите курс — посчитаю, либо смотрите курс в банковском приложении.",
                            steps, history, text)
 
-    # ============================================================ баланс
     def _balance_answer(self, req, ctx, steps, add, history, text) -> ChatResponse:
         """Детерминированный ответ на вопрос об остатке: модель не может «изобрести» вызов функции."""
         acc = self._tool(ctx, add, "get_balance", {}).data
@@ -730,7 +702,6 @@ class BankAgent:
             lines.append(f"• Банк: {acc['bank_name']}{bic}")
         return self._reply(req, "answer", "\n".join(lines), steps, history, text)
 
-    # ============================================================ операции
     def _transactions_answer(self, req, tq: nlu.TransactionQuery, ctx, steps, add, history,
                              text) -> ChatResponse:
         """Детерминированная выписка: период разобран правилами, список и итоги — из банка."""
@@ -812,7 +783,6 @@ class BankAgent:
             assumptions=data["assumptions"])
         return self._reply(req, "answer", "\n".join(lines), steps, history, text)
 
-    # ============================================================ нулевой запрос
     def _formalize_query(self, text: str, add) -> str:
         """Переформулирует запрос перед LLM-анализом. Ошибка не блокирует запрос."""
         formalize = getattr(self.router, "formalize", None)
@@ -869,14 +839,11 @@ class BankAgent:
             add("decision", "Пользователю предложены альтернативы поиска")
             return self._resp(req, "answer", response_text, steps, history=history)
         except Exception as exc:
-            # Пустой результат не должен превращаться в ошибку из-за модели:
-            # пользователю всё равно выдаётся честный и полезный fallback.
             if not isinstance(exc, LLMUnavailableError):
                 log_event("empty_result_llm_fallback", level=30, error=type(exc).__name__)
             add("decision", "LLM недоступна: использована стандартная подсказка", ok=False)
             return self._reply(req, "answer", fallback, steps, history, text)
 
-    # ============================================================ область
     def _in_scope(self, text: str, history: list[dict], add) -> bool:
         """Классификатор вызывается только для первой реплики без банковских слов. Флаг safe игнорируем:
         он давал ложные отказы; от инъекций защищает is_injection."""
@@ -886,9 +853,7 @@ class BankAgent:
         add("classify", f"Тип запроса: {intent.intent}", source=intent.source)
         return intent.intent != "off_topic"
 
-    # ============================================================ LLM-цикл
     def _llm_loop(self, req, st, user_text, llm_text, ctx, steps, add, history, mark) -> ChatResponse:
-        # В историю (её видит пользователь после перезагрузки) идёт исходная реплика, а модели — llm_text.
         history.append({"role": "user", "content": user_text})
         u_idx = len(history) - 1
         tool_results_seen = False
@@ -914,9 +879,6 @@ class BankAgent:
                 if read_complete:
                     base_prompt = bank_tool_prompt(read_tool, final=True)
                     local_base_prompt = base_prompt
-                    # Не отправляем Gemma всю служебную историю с неудачными
-                    # попытками выбора tool. Для финала ей нужны только вопрос
-                    # пользователя и проверенный результат API.
                     final_context = {
                         "role": "user",
                         "content": f"Запрос пользователя: {user_text}\n"
@@ -937,8 +899,6 @@ class BankAgent:
                 elif payment_request:
                     base_prompt = bank_tool_prompt("payment")
                     local_base_prompt = base_prompt
-                    # Сохраняем результаты всех шагов текущей задачи: без
-                    # них модель заново ищет получателя на каждой итерации.
                     messages = [{"role": "system", "content": base_prompt},
                                 *view[mark:]]
                     local_messages = list(messages)
@@ -949,19 +909,12 @@ class BankAgent:
                     local_messages = [{"role": "system", "content": local_base_prompt},
                                       *view[-self.s.history_max_messages:]]
                 all_tools = self.registry.schemas()
-                # Однозначному запросу не нужен весь реестр: короткий список
-                # заметно ускоряет prompt evaluation на CPU и уменьшает ошибки
-                # выбора инструмента.
                 tools = ([tool for tool in all_tools
                            if tool.get("function", {}).get("name") == preferred_tool]
                           if preferred_tool else ([] if read_complete else all_tools))
                 if payment_request and not read_tool:
                     payment_tools = {"find_counterparty", "check_funds", "prepare_payment", "ask_clarification"}
                     tools = [tool for tool in tools if tool["function"]["name"] in payment_tools]
-            # Для однозначного чтения не тратим один полный inference на
-            # выбор уже известной функции. Инструмент всё равно проходит
-            # через registry/валидацию, а финальный пользовательский текст
-            # формирует Gemma на следующей итерации.
             if direct_ai and read_tool and not read_complete and not smalltalk:
                 args = _read_tool_args(user_text, read_tool)
                 res = self.registry.execute(read_tool, args, ctx)
@@ -977,9 +930,6 @@ class BankAgent:
                 followup = {"role": "user", "content": "Сформируй финальный ответ сейчас: назови конкретные данные из результата выше."}
                 messages.append(followup)
                 local_messages.append(followup)
-            # Сохраняем совместимость с простыми router-адаптерами/тестовыми
-            # реализациями старого интерфейса (messages, tools), не отказываясь
-            # от отдельного prompt для полноценного local orchestration.
             try:
                 msg, model = self.router.orchestrate(
                     messages, tools, local_messages=local_messages,
@@ -992,7 +942,6 @@ class BankAgent:
                 if ("local_messages" not in str(exc) and "require_tool" not in str(exc)
                         and "final_response" not in str(exc) and "response_tokens" not in str(exc)):
                     raise
-                # Совместимость со старыми FakeRouter в тестах.
                 try:
                     msg, model = self.router.orchestrate(
                         messages, tools, local_messages=local_messages,
@@ -1006,10 +955,6 @@ class BankAgent:
                 text = msg.content or "Не удалось сформировать ответ."
                 if (direct_ai and payment_request and not payment_recovery_attempted):
                     payment = nlu.parse_payment(user_text)
-                    # Gemma может остановиться после find_counterparty или
-                    # вернуть статусную фразу вместо следующего tool call.
-                    # Для однозначной команды продолжаем тот же безопасный
-                    # доменный workflow, а не показываем ложный «готово».
                     if payment and payment.amount is not None and payment.recipient:
                         payment_recovery_attempted = True
                         del history[mark:]
@@ -1018,10 +963,6 @@ class BankAgent:
                         return self._start_payment(req, st, payment, ctx, steps, add, history, user_text)
                 if (direct_ai and _needs_bank_tool(user_text) and not tool_results_seen
                         and preferred_tool):
-                    # Gemma на CPU иногда возвращает статусную фразу даже с
-                    # tool_choice=required. Не делаем второй дорогой вызов
-                    # только ради повторения выбора: однозначный read-tool
-                    # выполняется через тот же валидируемый реестр.
                     args: dict = {}
                     args = _read_tool_args(user_text, preferred_tool)
                     res = self.registry.execute(preferred_tool, args, ctx)
@@ -1031,8 +972,6 @@ class BankAgent:
                     add("decision", "Ответ модели без данных отклонён; приложение вызвало инструмент чтения", ok=res.ok)
                     add("tool_call", preferred_tool, ok=res.ok, args=args,
                         result=_short(res.data))
-                    # Обычный turn в истории, а не orphan role=tool без
-                    # предшествующего assistant.tool_calls.
                     tool_results_seen = True
                     read_complete = True
                     continue
@@ -1056,7 +995,7 @@ class BankAgent:
                 return self._resp(req, "answer", text, steps, history=history)
             history.append(_assistant_dict(msg))
             terminal: ToolResult | None = None
-            for tc in msg.tool_calls:  # отвечать нужно на ВСЕ tool_calls
+            for tc in msg.tool_calls:
                 try:
                     args = json.loads(tc.function.arguments or "{}")
                 except json.JSONDecodeError:
@@ -1065,8 +1004,6 @@ class BankAgent:
                 if not res.ok and res.data.get("error") == "BANK_UNAVAILABLE":
                     raise BankError("BANK_UNAVAILABLE", res.data.get("message", "Банк недоступен."))
                 add("tool_call", tc.function.name, ok=res.ok, args=args, result=_short(res.data))
-                # Результат нужен модели только внутри текущего запроса; не
-                # сохраняем сырой банковский payload в долговременной истории.
                 history.append({"role": "tool", "tool_call_id": tc.id,
                                 "content": json.dumps(res.data, ensure_ascii=False, default=str)})
                 tool_results_seen = True
@@ -1083,7 +1020,6 @@ class BankAgent:
         return self._resp(req, "error", "Не удалось завершить задачу за разумное число шагов. "
                           "Попробуйте уточнить запрос.", steps, history=history)
 
-    # ============================================================ финал: уточнение / подтверждение
     def _finish_terminal(self, req, res: ToolResult, history, steps, add, st: SessionState,
                          user_text: str | None = None) -> ChatResponse:
         if user_text is not None:
@@ -1121,7 +1057,6 @@ class BankAgent:
                   amount=str(d.amount), counterparty=d.counterparty.name, purpose=d.purpose)
         return self._resp(req, "needs_confirmation", text, steps, pending=a, history=history)
 
-    # ============================================================ ответы
     def _reply(self, req, status, message, steps, history, user_text) -> ChatResponse:
         history.append({"role": "user", "content": user_text})
         history.append({"role": "assistant", "content": message})
@@ -1132,8 +1067,6 @@ class BankAgent:
               history: list[dict] | None = None) -> ChatResponse:
         explanation = self._explain(steps, status)
         if history is not None:
-            # Сохраняем трассу рядом с финальным сообщением, чтобы после
-            # перезагрузки интерфейс показывал те же детали шага.
             for item in reversed(history):
                 if item.get("role") == "assistant" and item.get("content") == message:
                     item["steps"] = [step.model_dump(mode="json") for step in steps]
@@ -1144,10 +1077,6 @@ class BankAgent:
         log_event("chat_response", status=status, steps=len(steps))
         if steps and not any(s.title == "Воспроизведена последняя трасса решения" for s in steps):
             previous = self.last_traces.get(req.session_id)
-            # Подтверждение платежа — продолжение именно последней платёжной
-            # трассы. Сохраняем её целиком, чтобы «почему?» после SMS/отправки
-            # воспроизводило сбор данных, черновик и результат, а не только
-            # последний клик.
             trace = list(steps)
             if previous and previous[1] == "needs_confirmation":
                 trace = previous[0] + trace
@@ -1223,7 +1152,6 @@ class BankAgent:
                 facts.extend(f"• {item}" for item in assumptions)
         return facts
 
-    # ============================================================ confirm (SMS-код и отмена)
     def confirm(self, action_id: str, confirm: bool, code: str | None = None) -> ConfirmResponse | None:
         a = self.pending.get(action_id)
         if a is None:

@@ -55,7 +55,7 @@ def user_agent(user: dict) -> BankAgent:
         )
         app.state.agents[user_id] = agent
     else:
-        agent.phone = user.get("phone", "")  # номер мог измениться в настройках
+        agent.phone = user.get("phone", "")
     return agent
 
 
@@ -240,7 +240,7 @@ def chat(req: ChatRequest, request: Request) -> ChatResponse:
     agent = user_agent(user)
     scoped = req.model_copy(update={"session_id": f"user:{user['id']}:{req.session_id}"})
     agent.sessions[scoped.session_id] = app.state.auth.load_chat_history(user["id"], scoped.session_id)
-    result = agent.handle_chat(scoped)  # sync-def: FastAPI выполнит в threadpool
+    result = agent.handle_chat(scoped)
     app.state.auth.save_chat_history(user["id"], scoped.session_id, agent.sessions[scoped.session_id])
     result.session_id = req.session_id
     return result
@@ -294,6 +294,5 @@ def logs(request: Request, limit: int = 100, event: str | None = None, session_i
     return [row for row in rows if str(row.get("session_id", "")).startswith(prefix)]
 
 
-# Новый фронтенд — статический, чтобы запускался одной командой вместе с API.
 FRONTEND_DIR = Path(__file__).resolve().parents[1] / "frontend"
 app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")

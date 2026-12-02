@@ -1957,7 +1957,6 @@ kbd {
   }
 }
 
-/* Authentication and settings */
 .auth-screen {
   position: fixed;
   inset: 0;
@@ -2383,7 +2382,6 @@ kbd {
   }
 }
 
-/* Final contrast pass: all interactive and chat surfaces use semantic colors. */
 .chat-message p {
   background: var(--surface-2);
   color: var(--ink);
@@ -2540,7 +2538,6 @@ kbd {
   }
 }
 
-/* The HTML hidden attribute must win over the form's display:grid rule. */
 .auth-form[hidden] {
   display: none !important;
 }
@@ -2711,7 +2708,6 @@ kbd {
   color: var(--surface);
 }
 
-/* SMS-подтверждение платежа */
 .phone-edit {
   display: flex;
   align-items: center;

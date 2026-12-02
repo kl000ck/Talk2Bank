@@ -36,7 +36,7 @@ _KV_RE = re.compile(
 
 @dataclass(frozen=True)
 class PseudoCall:
-    name: str                       # каноническое имя, если известно
+    name: str
     arguments: dict[str, Any] | None
     raw: str
     start: int
@@ -114,16 +114,13 @@ def _coerce_args(raw: Any, depth: int = 0) -> dict[str, Any] | None:
         if parsed is None:
             parsed = _try_literal(value)
         return parsed if isinstance(parsed, dict) else None
-    # JSON без внешних фигурных скобок: "date_from": "2026-11-01"
     for candidate in ("{" + value + "}", "{" + value.rstrip(",") + "}"):
         parsed = _try_json(candidate)
         if isinstance(parsed, dict):
             return parsed
-    # Python kwargs: date_from="2026-11-01", direction="out"
     parsed = _try_literal("dict(" + value.rstrip(",") + ")")
     if isinstance(parsed, dict):
         return parsed
-    # Последняя попытка: вытащить пары key=value / key: value.
     items: dict[str, Any] = {}
     for match in _KV_RE.finditer(value):
         token = match.group("val")
@@ -185,7 +182,6 @@ def _make_call(raw_name: str, raw_args: Any, raw: str, start: int, end: int,
 def _extract_calls(text: str, allow_unknown: bool = False) -> list[PseudoCall]:
     calls: list[PseudoCall] = []
 
-    # 1. Теги <tool_call>...</tool_call> — доверяем содержимому больше.
     for tag in _TAG_RE.finditer(text):
         content = tag.group(1).strip()
         before = len(calls)
@@ -205,13 +201,11 @@ def _extract_calls(text: str, allow_unknown: bool = False) -> list[PseudoCall]:
             if call:
                 calls.append(call)
         if len(calls) == before:
-            # Внутри тега может быть просто имя инструмента.
             call = _make_call(content, {}, text[tag.start():tag.end()],
                               tag.start(), tag.end(), allow_unknown=True)
             if call:
                 calls.append(call)
 
-    # 2. Обычный текст: имя(...) — только известные инструменты/алиасы.
     for match in _FUNC_RE.finditer(text):
         name = match.group(1)
         if normalize_tool_name(name) is None:
@@ -223,7 +217,6 @@ def _extract_calls(text: str, allow_unknown: bool = False) -> list[PseudoCall]:
         if call:
             calls.append(call)
 
-    # 3. Имя: {...} / имя = {...}
     for match in _COLON_RE.finditer(text):
         name = match.group(1)
         if normalize_tool_name(name) is None:
@@ -238,7 +231,6 @@ def _extract_calls(text: str, allow_unknown: bool = False) -> list[PseudoCall]:
         if call:
             calls.append(call)
 
-    # 4. JSON-объекты с name/tool/function. В обычном тексте — только известные.
     for obj, start, end in _iter_json_objects(text):
         pair = _from_mapping(obj)
         if not pair:
@@ -256,7 +248,6 @@ def extract_pseudo_calls(text: str) -> list[PseudoCall]:
         return []
     found = _extract_calls(text, allow_unknown=False)
 
-    # Убираем дубли: JSON-объект может быть найден и целиком, и как вложенный.
     unique: list[PseudoCall] = []
     seen: set[tuple[str, str]] = set()
     for call in sorted(found, key=lambda item: (item.start, item.end)):
@@ -267,53 +258,8 @@ def extract_pseudo_calls(text: str) -> list[PseudoCall]:
         key = (call.name, args_key)
         if key in seen:
             continue
-        # Более широкий вызов (тег/JSON) уже покрывает вложенный.
         if any(other.start <= call.start and call.end <= other.end for other in unique):
             continue
         seen.add(key)
         unique.append(call)
     return unique
-
-
-def pseudo_call_marker(text: str) -> bool:
-    """Похоже ли содержимое на псевдо-вызов, даже если имя неизвестно."""
-    if not text:
-        return False
-    if _TAG_RE.search(text):
-        return True
-    if any(normalize_tool_name(match.group(1)) for match in _FUNC_RE.finditer(text)):
-        return True
-    for obj, _, _ in _iter_json_objects(text):
-        if any(key in obj for key in ("name", "tool", "tool_name", "function", "function_name")):
-            return True
-    return False
-
-
-def clean_pseudo_calls(text: str) -> str:
-    """Убрать из текста псевдо-вызовы и служебные теги, оставив обычный ответ."""
-    if not text:
-        return ""
-    spans: list[tuple[int, int]] = [(match.start(), match.end()) for match in _TAG_RE.finditer(text)]
-    spans += [(call.start, call.end) for call in _extract_calls(text, allow_unknown=True)]
-    # JSON с ключами name/tool/arguments, даже если имя неизвестно.
-    for obj, start, end in _iter_json_objects(text):
-        if any(key in obj for key in ("name", "tool", "tool_name", "function", "function_name")):
-            spans.append((start, end))
-    if not spans:
-        return text.strip()
-    merged: list[tuple[int, int]] = []
-    for start, end in sorted(spans):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
-    result = []
-    cursor = 0
-    for start, end in merged:
-        result.append(text[cursor:start])
-        cursor = max(cursor, end)
-    result.append(text[cursor:])
-    cleaned = "".join(result)
-    cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-    return cleaned.strip()

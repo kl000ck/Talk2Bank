@@ -37,7 +37,7 @@ class Counterparty(BaseModel):
 class Transaction(BaseModel):
     tx_id: str
     date: date
-    amount: Decimal  # >0 поступление, <0 списание
+    amount: Decimal
     counterparty_id: str | None = None
     counterparty_name: str
     purpose: str
@@ -59,7 +59,7 @@ class PaymentDraft(BaseModel):
 
 class PaymentResult(BaseModel):
     payment_id: str
-    status: str  # "executed"
+    status: str
     executed_at: datetime
     amount: Decimal
     counterparty_name: str
