@@ -33,7 +33,7 @@ class PendingAction(BaseModel):
     phone_masked: str | None = None              # +37 ••• •••-45-67
     phone: str = Field(default="", exclude=True, repr=False)  # только внутри сервера, в API не попадает
     sms_sent_at: datetime | None = None
-    sms_debug_code: str | None = None            # только mock + SMS_DEBUG=true
+    sms_debug_code: str | None = None            # только mock + SMS_DEBUG/TEST_MODE
     sms_attempts_left: int | None = None
 
 

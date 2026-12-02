@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     pending_ttl_s: int = 600
 
     # --- SMS-подтверждение платежей ---
-    # mock — код не пишется в лог; при явном SMS_DEBUG возвращается в UI демо.
+    # mock — код не пишется в лог; при явном SMS_DEBUG или TEST_MODE возвращается в UI демо.
     # webhook — отправка POST-запросом на SMS_WEBHOOK_URL.
     sms_provider: Literal["mock", "webhook"] = "mock"
     sms_debug: bool = False

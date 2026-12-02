@@ -1,8 +1,8 @@
 """Отправка SMS-кодов подтверждения платежей.
 
 Провайдеры:
-- mock (по умолчанию) — сообщение не отправляется оператору, а код возвращается в API
-  только при SMS_DEBUG=true, чтобы сценарий можно было проверить без шлюза;
+ - mock (по умолчанию) — сообщение не отправляется оператору, а код возвращается в API
+  только при SMS_DEBUG=true или TEST_MODE=true, чтобы сценарий можно было проверить без шлюза;
 - webhook — POST JSON на SMS_WEBHOOK_URL (можно подключить любой SMS-шлюз
   или собственный релей).
 
@@ -45,8 +45,9 @@ class SmsService:
 
     @property
     def expose_code(self) -> bool:
-        """Код можно показать клиенту только в mock-режиме и только при SMS_DEBUG."""
-        return self.settings.sms_provider == "mock" and self.settings.sms_debug
+        """Код доступен только локальному mock-SMS в явном тестовом режиме."""
+        return (self.settings.sms_provider == "mock" and
+                (self.settings.sms_debug or self.settings.test_mode))
 
     def send_payment_code(self, phone: str, code: str, amount: Decimal | str | float,
                           counterparty: str) -> SmsDelivery:
@@ -63,7 +64,7 @@ class SmsService:
                 provider="mock",
                 phone_masked=masked,
                 message_id=f"mock_{int(datetime.now(timezone.utc).timestamp() * 1000)}",
-                debug_code=code if self.settings.sms_debug else None,
+                debug_code=code if self.expose_code else None,
             )
 
         if self.settings.sms_provider == "webhook":

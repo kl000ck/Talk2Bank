@@ -1035,3 +1035,18 @@
 {"ts": "2026-12-02T11:14:29.295+00:00", "level": "INFO", "event": "agent_step", "session_id": "user:2:bac631ff-768e-4691-9a49-c0d8b1f44a12", "kind": "model_call", "title": "Модель сформировала ответ", "ok": true, "model": "local"}
 {"ts": "2026-12-02T11:14:29.296+00:00", "level": "INFO", "event": "agent_step", "session_id": "user:2:bac631ff-768e-4691-9a49-c0d8b1f44a12", "kind": "decision", "title": "Ответ сформирован", "ok": true, "model": null}
 {"ts": "2026-12-02T11:14:29.300+00:00", "level": "INFO", "event": "chat_response", "session_id": "user:2:bac631ff-768e-4691-9a49-c0d8b1f44a12", "status": "answer", "steps": 4}
+{"ts": "2026-12-02T11:42:55.438+00:00", "level": "INFO", "event": "startup", "session_id": null, "external_model": "gpt-5.2 terra", "local_model": "orieg/gemma3-tools:12b-ft"}
+{"ts": "2026-12-02T11:44:15.572+00:00", "level": "INFO", "event": "demo_outage_changed", "session_id": null, "enabled": true, "operation": "get_account"}
+{"ts": "2026-12-02T11:44:39.616+00:00", "level": "INFO", "event": "chat_request", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "message_length": 16}
+{"ts": "2026-12-02T11:44:39.625+00:00", "level": "INFO", "event": "agent_step", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "kind": "decision", "title": "Платёж распознан правилами (LLM не потребовался)", "ok": true, "model": null, "amount": "None", "recipient": null, "purpose": null}
+{"ts": "2026-12-02T11:44:39.626+00:00", "level": "INFO", "event": "agent_step", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "kind": "error", "title": "Ошибка банка: BANK_UNAVAILABLE", "ok": false, "model": null}
+{"ts": "2026-12-02T11:44:39.626+00:00", "level": "INFO", "event": "chat_response", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "status": "error", "steps": 2}
+{"ts": "2026-12-02T11:45:08.245+00:00", "level": "INFO", "event": "demo_outage_changed", "session_id": null, "enabled": false, "operation": "get_account"}
+{"ts": "2026-12-02T11:45:13.613+00:00", "level": "INFO", "event": "chat_request", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "message_length": 13}
+{"ts": "2026-12-02T11:45:13.627+00:00", "level": "INFO", "event": "agent_step", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "kind": "decision", "title": "Однозначный запрос сразу передан в банковский API", "ok": true, "model": null}
+{"ts": "2026-12-02T11:45:13.628+00:00", "level": "INFO", "event": "agent_step", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "kind": "tool_call", "title": "get_balance", "ok": true, "model": null}
+{"ts": "2026-12-02T11:45:13.632+00:00", "level": "WARNING", "event": "model_skipped", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "model": "external", "reason": "external provider disabled by policy"}
+{"ts": "2026-12-02T11:45:46.134+00:00", "level": "INFO", "event": "model_call", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "model": "local", "model_name": "orieg/gemma3-tools:12b-ft", "latency_ms": 32502, "tool_calls": 0}
+{"ts": "2026-12-02T11:45:46.135+00:00", "level": "INFO", "event": "agent_step", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "kind": "model_call", "title": "Модель сформировала ответ", "ok": true, "model": "local"}
+{"ts": "2026-12-02T11:45:46.135+00:00", "level": "INFO", "event": "agent_step", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "kind": "decision", "title": "Ответ сформирован", "ok": true, "model": null}
+{"ts": "2026-12-02T11:45:46.136+00:00", "level": "INFO", "event": "chat_response", "session_id": "user:1:bac631ff-768e-4691-9a49-c0d8b1f44a12", "status": "answer", "steps": 4}

@@ -14,7 +14,6 @@ from backend.bank.models import BankError
 from backend.bank.matching import pick, rank
 from backend.bank.repository import BankRepository
 from backend.config import Settings
-from backend.logging_setup import log_event
 from backend.schemas import PendingAction
 from backend.sms import SmsService
 
