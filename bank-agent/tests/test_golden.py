@@ -5,6 +5,7 @@ LLM подменён: если путь платежа заденет orchestrat
 """
 import json
 from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace as NS
 
 import pytest
@@ -16,7 +17,7 @@ from backend.agent.state import SessionState
 from backend.agent.tools import build_registry
 from backend.bank.matching import pick, rank
 from backend.bank.mock_repository import MockBankRepository
-from backend.bank.models import Counterparty
+from backend.bank.models import Counterparty, Transaction
 from backend.config import Settings
 from backend.llm.router import IntentResult
 from backend.schemas import ChatRequest
@@ -190,6 +191,59 @@ def test_empty_operations_result_asks_llm_for_alternatives():
 def test_operations_unknown_counterparty_explained():
     r = say(agent(), "Покажи операции с Неизвестным за ноябрь 2026")
     assert r.status == "answer" and "не найден" in r.message
+    assert "УНП" in r.message
+    assert "по назначению" in r.message
+    assert "всех контрагентов" in r.message
+
+
+def test_operations_by_purpose_without_llm():
+    a = agent(intent="off_topic")
+    r = say(a, "Покажи операции по назначению материалы")
+    assert r.status == "answer"
+    assert "ООО Гамма" in r.message and "4 200,00 BYN" in r.message
+    assert "ООО Альфа" not in r.message and "ООО Бета" not in r.message
+    assert a.router.seen == []
+
+
+def test_operations_by_unp_resolves_exact_counterparty():
+    r = say(agent(), "Покажи операции по контрагенту 200000101")
+    assert r.status == "answer" and "2 090,50 BYN" in r.message
+    assert "ООО Альфа" in r.message
+    assert "ООО Бета" not in r.message and "ООО Гамма" not in r.message
+
+
+def test_counterparty_list_without_llm():
+    a = agent(intent="off_topic")
+    r = say(a, "Покажи всех контрагентов")
+    assert r.status == "answer" and "Ваши контрагенты: 3" in r.message
+    for name, inn in (("ООО Альфа", "200000101"), ("ООО Бета", "200000102"),
+                      ("ООО Гамма", "200000103")):
+        assert name in r.message and inn in r.message
+    assert a.router.seen == []
+
+
+def test_ambiguous_counterparty_operations_ask_one_question():
+    a = agent()
+    a.repo._counterparties += [
+        Counterparty(counterparty_id="X1", name="ООО Ромашка", inn="111111111",
+                     account_number="BY01", bik="BPSBBY2X"),
+        Counterparty(counterparty_id="X2", name="ИП Ромашка", inn="222222222",
+                     account_number="BY02", bik="BPSBBY2X"),
+    ]
+    a.repo._transactions += [
+        Transaction(tx_id="x1", date=date(2026, 11, 10), amount=Decimal("-100"),
+                    counterparty_id="X1", counterparty_name="ООО Ромашка", purpose="Тест 1"),
+        Transaction(tx_id="x2", date=date(2026, 11, 11), amount=Decimal("-200"),
+                    counterparty_id="X2", counterparty_name="ИП Ромашка", purpose="Тест 2"),
+    ]
+    r = say(a, "Покажи операции с Ромашкой за ноябрь 2026")
+    assert r.status == "needs_clarification"
+    assert "ООО Ромашка" in r.message and "ИП Ромашка" in r.message
+    assert "100,00" not in r.message and "200,00" not in r.message
+    r = say(a, "1")
+    assert r.status == "answer"
+    assert "ООО Ромашка" in r.message and "100,00 BYN" in r.message
+    assert "ИП Ромашка" not in r.message and "200,00" not in r.message
 
 
 @pytest.mark.parametrize("phrase", ["Покажи операции за ноябрь", "Покажи расходы за ноябрь",
@@ -254,7 +308,49 @@ def test_no_cancels_pending_payment():
 
 def test_insufficient_funds_explained_no_draft():
     r = say(agent(), "Оплати альфе 900000")
-    assert r.status == "answer" and "не хватает" in r.message and r.pending_action is None
+    assert r.status == "needs_clarification" and "не хватает" in r.message and r.pending_action is None
+    for option in ("Уменьшить сумму", "Проверить ожидаемые поступления",
+                   "Показать последние расходы", "Подготовить платёж без исполнения"):
+        assert option in r.message
+
+
+def test_shortfall_reduce_amount_then_prepare():
+    a = agent()
+    before = a.repo.get_account().balance
+    assert say(a, "Оплати альфе 900000").status == "needs_clarification"
+    r = say(a, "20000")
+    assert r.status == "needs_confirmation"
+    assert r.pending_action.draft.amount == 20000
+    assert r.pending_action.draft.counterparty.counterparty_id == "CP-001"
+    assert a.repo.get_account().balance == before
+
+
+def test_shortfall_show_receipts_and_expenses_without_draft():
+    a = agent()
+    assert say(a, "Оплати альфе 900000").status == "needs_clarification"
+    r = say(a, "2")
+    assert r.status == "answer" and "поступлен" in r.message.lower()
+    assert r.pending_action is None
+
+    a = agent()
+    assert say(a, "Оплати альфе 900000").status == "needs_clarification"
+    r = say(a, "3")
+    assert r.status == "answer" and "Последние расходы" in r.message
+    assert "ООО Гамма" in r.message and r.pending_action is None
+
+
+def test_shortfall_prepare_without_execution_then_continue_after_top_up():
+    a = agent()
+    assert say(a, "Оплати альфе 900000").status == "needs_clarification"
+    r = say(a, "4")
+    assert r.status == "answer"
+    assert "черновик не создан" in r.message and "SMS-код не отправлен" in r.message
+    assert r.pending_action is None
+    a.repo.top_up_for_test(Decimal("900000"), "Пополнение")
+    r = say(a, "продолжить платёж")
+    assert r.status == "needs_confirmation"
+    assert r.pending_action.draft.amount == 900000
+    assert r.pending_action.draft.counterparty.counterparty_id == "CP-001"
 
 
 def test_payment_limit_and_injection():

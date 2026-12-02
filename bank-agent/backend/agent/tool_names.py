@@ -13,6 +13,7 @@ CANONICAL_TOOLS = (
     "get_balance",
     "search_transactions",
     "find_counterparty",
+    "list_counterparties",
     "check_funds",
     "forecast_finances",
     "prepare_payment",
@@ -60,6 +61,12 @@ _ALIASES: dict[str, str] = {
     "findrecipient": "find_counterparty",
     "resolvecounterparty": "find_counterparty",
     "searchcontractor": "find_counterparty",
+    # list_counterparties
+    "listcounterparties": "list_counterparties",
+    "allcounterparties": "list_counterparties",
+    "counterparties": "list_counterparties",
+    "listcontractors": "list_counterparties",
+    "showcounterparties": "list_counterparties",
     # check_funds
     "checkfunds": "check_funds",
     "fundscheck": "check_funds",
@@ -138,7 +145,9 @@ _TOOL_ARG_ALIASES: dict[str, dict[str, str]] = {
     "find_counterparty": {
         "name": "query", "counterparty": "query", "counterpartyname": "query",
         "counterpartyquery": "query", "inn": "query", "unp": "query",
+        "recipient": "query", "contractor": "query",
     },
+    "list_counterparties": {},
     "check_funds": {},
     "prepare_payment": {
         "counterpartyname": "counterparty_id", "purposeofpayment": "purpose",

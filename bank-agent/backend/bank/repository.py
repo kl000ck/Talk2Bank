@@ -22,6 +22,10 @@ class BankRepository(ABC):
     def find_counterparties(self, query: str) -> list[Counterparty]: ...
 
     @abstractmethod
+    def list_counterparties(self) -> list[Counterparty]:
+        """Все контрагенты клиента — для выбора и подсказок."""
+
+    @abstractmethod
     def get_counterparty(self, counterparty_id: str) -> Counterparty | None: ...
 
     @abstractmethod

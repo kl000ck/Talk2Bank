@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from backend.agent.pending import PendingStore
 from backend.agent.tool_names import normalize_tool_args, normalize_tool_name
 from backend.bank.models import BankError
-from backend.bank.matching import pick, rank
+from backend.bank.matching import pick, rank, similar
 from backend.bank.repository import BankRepository
 from backend.config import Settings
 from backend.logging_setup import log_event
@@ -94,6 +94,14 @@ def _dec(x: float | None) -> Decimal | None:
     return None if x is None else Decimal(str(x))
 
 
+SHORTFALL_OPTION_TEXTS = (
+    "Уменьшить сумму",
+    "Проверить ожидаемые поступления",
+    "Показать последние расходы",
+    "Подготовить платёж без исполнения",
+)
+
+
 # ---------- обработчики ----------
 def get_balance(_: NoArgs, c: ToolContext) -> ToolResult:
     acc = c.repo.get_account()
@@ -101,7 +109,31 @@ def get_balance(_: NoArgs, c: ToolContext) -> ToolResult:
 
 
 def search_transactions(a: SearchTransactionsArgs, c: ToolContext) -> ToolResult:
-    txs = c.repo.search_transactions(a.date_from, a.date_to, a.counterparty_query, a.direction,
+    counterparty_query = a.counterparty_query
+    if counterparty_query:
+        found = c.repo.find_counterparties(counterparty_query)
+        picked = pick(rank(counterparty_query, found))
+        if picked.ambiguous:
+            return ToolResult({
+                "count": 0, "total_in": "0", "total_out": "0", "transactions": [],
+                "ambiguous": True, "query": counterparty_query,
+                "tied": [x.model_dump(mode="json") for x in picked.tied],
+                "hint": "Несколько контрагентов подходят одинаково. Задай ОДИН уточняющий "
+                        "вопрос со списком tied и не показывай операции сразу по всем.",
+            })
+        if picked.best is None:
+            similar_items = similar(counterparty_query, c.repo.list_counterparties())
+            return ToolResult({
+                "count": 0, "total_in": "0", "total_out": "0", "transactions": [],
+                "not_found": True, "query": counterparty_query,
+                "similar": [x.model_dump(mode="json") for x in similar_items],
+                "hint": "Контрагент не найден. Предложи уточнить название или УНП, показать "
+                        "похожие совпадения, найти по назначению платежа или посмотреть всех контрагентов.",
+            })
+        # Фильтруем ровно по выбранному контрагенту, а не по всем частичным совпадениям.
+        counterparty_query = (counterparty_query if counterparty_query.strip().isdigit()
+                              else picked.best.name)
+    txs = c.repo.search_transactions(a.date_from, a.date_to, counterparty_query, a.direction,
                                      _dec(a.min_amount), _dec(a.max_amount), a.text_query)
     total_in = sum((t.amount for t in txs if t.amount > 0), Decimal(0))
     total_out = sum((t.amount for t in txs if t.amount < 0), Decimal(0))
@@ -115,16 +147,38 @@ def find_counterparty(a: FindCounterpartyArgs, c: ToolContext) -> ToolResult:
     found = c.repo.find_counterparties(a.query)
     p = pick(rank(a.query, found))
     dump = lambda x: x.model_dump(mode="json")  # noqa: E731
+    similar_items = similar(a.query, c.repo.list_counterparties()) if not found else []
+    if p.ambiguous:
+        hint = "ambiguous=true — вызови ask_clarification со списком tied."
+    elif not found:
+        hint = ("Контрагент не найден. Предложи уточнить название или УНП, показать похожие "
+                "совпадения, найти по назначению платежа или посмотреть всех контрагентов.")
+    else:
+        hint = ""
     return ToolResult({"count": len(found), "ambiguous": p.ambiguous,
                        "best": dump(p.best) if p.best else None,
                        "tied": [dump(x) for x in p.tied], "matches": [dump(x) for x in found],
-                       "hint": "ambiguous=true — вызови ask_clarification со списком tied." if p.ambiguous else ""})
+                       "similar": [dump(x) for x in similar_items], "not_found": not found,
+                       "hint": hint})
+
+
+def list_counterparties(_: NoArgs, c: ToolContext) -> ToolResult:
+    items = c.repo.list_counterparties()
+    return ToolResult({"count": len(items),
+                       "counterparties": [x.model_dump(mode="json") for x in items[:100]]})
 
 
 def check_funds(a: CheckFundsArgs, c: ToolContext) -> ToolResult:
     bal, amt = c.repo.get_account().balance, _dec(a.amount)
-    return ToolResult({"balance": str(bal), "amount": str(amt), "sufficient": bal >= amt,
-                       "shortfall": str(max(amt - bal, Decimal(0)))})
+    sufficient = bal >= amt
+    data = {"balance": str(bal), "amount": str(amt), "sufficient": sufficient,
+            "shortfall": str(max(amt - bal, Decimal(0)))}
+    if not sufficient:
+        data["options"] = list(SHORTFALL_OPTION_TEXTS)
+        data["hint"] = ("Средств не хватает. Предложи альтернативы: уменьшить сумму, проверить "
+                        "ожидаемые поступления, показать последние расходы, подготовить платёж "
+                        "без исполнения.")
+    return ToolResult(data)
 
 
 def prepare_payment(a: PreparePaymentArgs, c: ToolContext) -> ToolResult:
@@ -132,6 +186,17 @@ def prepare_payment(a: PreparePaymentArgs, c: ToolContext) -> ToolResult:
     if amount > Decimal(str(c.settings.max_payment_amount)):
         return ToolResult({"error": "LIMIT_EXCEEDED",
                            "message": f"Сумма превышает лимит {c.settings.max_payment_amount:,.0f} BYN."}, ok=False)
+    balance = c.repo.get_account().balance
+    if amount > balance:
+        shortfall = amount - balance
+        return ToolResult({
+            "error": "INSUFFICIENT_FUNDS",
+            "message": f"Недостаточно средств: не хватает {shortfall}, на счёте {balance}.",
+            "balance": str(balance), "amount": str(amount), "shortfall": str(shortfall),
+            "options": list(SHORTFALL_OPTION_TEXTS),
+            "hint": "Платёж не подготовлен. Предложи альтернативы: уменьшить сумму, проверить "
+                    "ожидаемые поступления, показать последние расходы, подготовить платёж без исполнения.",
+        }, ok=False)
     draft = c.repo.create_payment_draft(a.counterparty_id, amount, a.purpose)  # BankError ловится выше
     action = c.pending.create(c.session_id, draft)
     # ВАЖНО: здесь только API подготовки черновика. Ни телефон, ни SMS, ни
@@ -249,12 +314,17 @@ def build_registry() -> ToolRegistry:
     r = ToolRegistry()
     for t in (
         Tool("get_balance", "Текущий баланс и реквизиты счёта клиента.", NoArgs, get_balance),
-        Tool("search_transactions", "Поиск операций по периоду, контрагенту, сумме, направлению; даёт итоги.",
+        Tool("search_transactions", "Поиск операций по периоду, контрагенту, сумме, направлению, назначению; даёт итоги.",
              SearchTransactionsArgs, search_transactions),
-        Tool("find_counterparty", "Найти контрагента по названию/УНП. Обязателен перед подготовкой платежа.",
+        Tool("find_counterparty", "Найти контрагента по названию/УНП. Обязателен перед подготовкой платежа. "
+             "Если не найден — возвращает похожие совпадения и подсказки.",
              FindCounterpartyArgs, find_counterparty),
-        Tool("check_funds", "Проверить, хватает ли средств на сумму.", CheckFundsArgs, check_funds),
-        Tool("prepare_payment", "Сформировать черновик платежа без SMS и отправки; сначала показать его и получить явное подтверждение пользователя.",
+        Tool("list_counterparties", "Показать всех контрагентов клиента с УНП и реквизитами.",
+             NoArgs, list_counterparties),
+        Tool("check_funds", "Проверить, хватает ли средств на сумму. При нехватке возвращает shortfall и варианты действий.",
+             CheckFundsArgs, check_funds),
+        Tool("prepare_payment", "Сформировать черновик платежа без SMS и отправки; при нехватке средств возвращает варианты. "
+             "Сначала показать черновик и получить явное подтверждение пользователя.",
              PreparePaymentArgs, prepare_payment),
         Tool("forecast_finances", "Рассчитать прогноз остатка по балансу и истории операций с указанием цифр и допущений.",
              ForecastArgs, forecast_finances),

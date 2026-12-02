@@ -85,7 +85,11 @@ def test_clarification_and_insufficient_funds():
                                                "purpose": "Тест платежа"})]),
         Msg(content="Не хватает средств."),
     ])
-    assert agent.handle_chat(ChatRequest(session_id="t3", message="x")).status == "answer"
+    response = agent.handle_chat(ChatRequest(session_id="t3", message="x"))
+    assert response.status == "needs_clarification"
+    assert "не хватает" in response.message.lower()
+    assert "Уменьшить сумму" in response.message
+    assert response.pending_action is None
 
 
 def test_bank_outage_handled():

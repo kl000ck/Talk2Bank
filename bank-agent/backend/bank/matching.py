@@ -40,7 +40,7 @@ def rank(query: str, items: Sequence[Any]) -> list[tuple[int, Any]]:
     """Возвращает [(extras, item)] по возрастанию extras. extras = сколько «лишних» слов в названии
     (у «Альфа» 0, у «Альфа-Опт» 1) — точное совпадение побеждает частичное."""
     q = query.strip()
-    if re.fullmatch(r"\d{10,12}", q):
+    if re.fullmatch(r"\d{9,12}", q):
         return [(0, i) for i in items if getattr(i, "inn", None) == q]
     qt = tokens(q)
     if not qt:
@@ -70,3 +70,19 @@ def pick(ranked: list[tuple[int, Any]]) -> Pick:
     if len(leaders) == 1:
         return Pick(leaders[0], [], [i for e, i in ranked if e != top], False)
     return Pick(None, leaders, [], True)
+
+
+def similar(query: str, items: Sequence[Any], limit: int = 3,
+            threshold: float = 0.45) -> list[Any]:
+    """Похожие названия для подсказки, когда точного совпадения нет."""
+    q = norm(query)
+    if not q:
+        return []
+    scored = []
+    for item in items:
+        name = norm(getattr(item, "name", ""))
+        ratio = SequenceMatcher(None, q, name).ratio()
+        if ratio >= threshold:
+            scored.append((ratio, item))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _, item in scored[:limit]]

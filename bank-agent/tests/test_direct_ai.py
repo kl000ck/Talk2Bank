@@ -1,11 +1,14 @@
 """Контракты production AI-режима, без обращения к Ollama."""
 import json
+from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace as NS
 
 from backend.agent.core import BankAgent
 from backend.agent.pending import PendingStore
 from backend.agent.tools import build_registry
 from backend.bank.mock_repository import MockBankRepository
+from backend.bank.models import Counterparty, Transaction
 from backend.config import Settings
 from backend.schemas import ChatRequest
 
@@ -186,3 +189,108 @@ def test_repeated_interim_reply_is_not_reported_as_answer():
     r = say(a, "Баланс")
     assert r.status == "error"
     assert a.sessions["direct"] == []
+
+
+def _add_ambiguous_counterparties(a):
+    a.repo._counterparties += [
+        Counterparty(counterparty_id="X1", name="ООО Ромашка", inn="111111111",
+                     account_number="BY01", bik="BPSBBY2X"),
+        Counterparty(counterparty_id="X2", name="ИП Ромашка", inn="222222222",
+                     account_number="BY02", bik="BPSBBY2X"),
+    ]
+    a.repo._transactions += [
+        Transaction(tx_id="x1", date=date(2026, 11, 10), amount=Decimal("-100"),
+                    counterparty_id="X1", counterparty_name="ООО Ромашка", purpose="Тест 1"),
+        Transaction(tx_id="x2", date=date(2026, 11, 11), amount=Decimal("-200"),
+                    counterparty_id="X2", counterparty_name="ИП Ромашка", purpose="Тест 2"),
+    ]
+
+
+def test_direct_ambiguous_payment_asks_clarification_without_extra_model_call():
+    a = agent(message(name="find_counterparty", args={"query": "Ромашка"}))
+    _add_ambiguous_counterparties(a)
+    r = say(a, "Переведи Ромашке 5000")
+    assert r.status == "needs_clarification"
+    assert "ООО Ромашка" in r.message and "ИП Ромашка" in r.message
+    assert r.pending_action is None
+    assert len(a.router.seen) == 1
+    r = say(a, "1")
+    assert r.status == "needs_confirmation"
+    assert r.pending_action.draft.counterparty.counterparty_id == "X1"
+    assert r.pending_action.draft.amount == 5000
+
+
+def test_direct_insufficient_funds_offers_alternatives_without_draft():
+    a = agent(
+        message(name="find_counterparty", args={"query": "Альфа"}),
+        message(name="check_funds", args={"amount": 900000}),
+    )
+    before = a.repo.get_account().balance
+    r = say(a, "Переведи Альфе 900000")
+    assert r.status == "needs_clarification"
+    assert "не хватает" in r.message and r.pending_action is None
+    for option in ("Уменьшить сумму", "Проверить ожидаемые поступления",
+                   "Показать последние расходы", "Подготовить платёж без исполнения"):
+        assert option in r.message
+    assert a.repo.get_account().balance == before
+    assert len(a.router.seen) == 2
+
+
+def test_direct_prepare_payment_insufficient_funds_does_not_create_draft():
+    a = agent(message(name="prepare_payment", args={
+        "counterparty_id": "CP-001", "amount": 900000, "purpose": "Тест платежа",
+    }))
+    before = a.repo.get_account().balance
+    r = say(a, "Переведи Альфе 900000")
+    assert r.status == "needs_clarification"
+    assert "не хватает" in r.message and r.pending_action is None
+    assert a.repo.get_account().balance == before
+    assert not any(step.title == "execute_payment" for step in r.steps)
+
+
+def test_direct_ambiguous_operations_ask_one_question_then_filter():
+    a = agent(message(name="search_transactions", args={"counterparty_query": "Ромашка"}))
+    _add_ambiguous_counterparties(a)
+    r = say(a, "Покажи операции с Ромашкой")
+    assert r.status == "needs_clarification"
+    assert "ООО Ромашка" in r.message and "ИП Ромашка" in r.message
+    assert "100,00" not in r.message and "200,00" not in r.message
+    r = say(a, "1")
+    assert r.status == "answer"
+    assert "ООО Ромашка" in r.message and "100,00 BYN" in r.message
+    assert "ИП Ромашка" not in r.message and "200,00" not in r.message
+
+
+def test_direct_unknown_counterparty_operations_offer_alternatives():
+    a = agent(message(name="search_transactions", args={"counterparty_query": "Неизвестный"}))
+    r = say(a, "Покажи операции с Неизвестным")
+    assert r.status == "answer" and "не найден" in r.message
+    assert "УНП" in r.message and "по назначению" in r.message
+    assert "всех контрагентов" in r.message
+
+
+def test_direct_counterparty_list_answered_without_model():
+    a = agent()
+    r = say(a, "Покажи всех контрагентов")
+    assert r.status == "answer"
+    assert "ООО Альфа" in r.message and "200000101" in r.message
+    assert a.router.seen == []
+
+
+def test_direct_alias_tool_names_and_args_are_intercepted():
+    a = agent(message(name="findCounterparty", args={"name": "Ромашка"}))
+    _add_ambiguous_counterparties(a)
+    r = say(a, "Переведи Ромашке 5000")
+    assert r.status == "needs_clarification"
+    assert "ООО Ромашка" in r.message and "ИП Ромашка" in r.message
+    assert r.pending_action is None
+
+
+def test_direct_shortfall_resolves_recipient_when_check_funds_called_first():
+    a = agent(message(name="check_funds", args={"amount": 900000}))
+    r = say(a, "Переведи Альфе 900000")
+    assert r.status == "needs_clarification" and "не хватает" in r.message
+    r = say(a, "4")
+    assert r.status == "answer"
+    assert "ООО Альфа" in r.message
+    assert r.pending_action is None

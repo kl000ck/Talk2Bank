@@ -98,7 +98,8 @@ def test_new_low_balance_client_gets_clear_message(tmp_path):
                       phone="+375291234567")
 
     response = say(agent, "Оплати Фобосу 5000")
-    assert response.status == "answer"
+    assert response.status == "needs_clarification"
     assert "не хватает" in response.message.lower()
+    assert "Уменьшить сумму" in response.message
     assert response.pending_action is None
     assert repo.get_account().balance == Decimal("110")

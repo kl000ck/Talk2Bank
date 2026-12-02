@@ -17,8 +17,10 @@ from backend.agent import intent as nlu
 from backend.agent.pending import PendingStore
 from backend.agent.prompts import bank_tool_prompt, smalltalk_prompt, system_prompt
 from backend.agent.state import Option, PaymentSlots, SessionState
-from backend.agent.tools import ToolContext, ToolRegistry, ToolResult
-from backend.bank.matching import norm, pick, rank
+from backend.agent.tool_names import normalize_tool_args
+from backend.agent.tools import (SHORTFALL_OPTION_TEXTS, ToolContext, ToolRegistry,
+                                 ToolResult)
+from backend.bank.matching import norm, pick, rank, similar
 from backend.bank.models import BankError
 from backend.bank.repository import BankRepository
 from backend.config import Settings
@@ -160,7 +162,15 @@ class BankAgent:
                     return self._ask_sms_code(req, st, steps, add, history, text)
                 st.reset()  # пользователь переключился; кнопка в карточке остаётся рабочей
 
-            if st.awaiting in ("recipient", "amount"):  # 2
+            if st.awaiting == "tx_counterparty":  # 2
+                resp = self._continue_tx(req, st, text, ctx, steps, add, history)
+                if resp:
+                    return resp
+            elif st.awaiting == "shortfall":
+                resp = self._continue_shortfall(req, st, text, ctx, steps, add, history)
+                if resp:
+                    return resp
+            elif st.awaiting in ("recipient", "amount"):
                 resp = self._continue_task(req, st, text, ctx, steps, add, history)
                 if resp:
                     return resp
@@ -170,6 +180,9 @@ class BankAgent:
             # сама выбирает банковские tools. Код ниже остаётся совместимостью
             # со старыми тестовыми/fake-router сценариями.
             if getattr(self.router, "ai_first", False):
+                if nlu.is_counterparty_list_question(text):
+                    st.reset()
+                    return self._counterparties_answer(req, ctx, steps, add, history, text)
                 llm_text = text
                 if st.awaiting == "llm_question":
                     llm_text = _wrap_short_reply(text, st.question)
@@ -204,10 +217,14 @@ class BankAgent:
                 st.reset()
                 return self._balance_answer(req, ctx, steps, add, history, text)
 
+            if nlu.is_counterparty_list_question(ai_text):  # 5.1
+                st.reset()
+                return self._counterparties_answer(req, ctx, steps, add, history, text)
+
             tq = nlu.parse_transaction_query(ai_text)  # 6
             if tq:
                 st.reset()
-                return self._transactions_answer(req, tq, ctx, steps, add, history, text)
+                return self._transactions_answer(req, tq, st, ctx, steps, add, history, text)
 
             llm_text = ai_text  # 7
             if st.awaiting == "llm_question":
@@ -304,8 +321,15 @@ class BankAgent:
                     return self._ask(req, st, steps, add, history, text, "recipient", opts,
                                      f"По запросу «{s.recipient_query}» нашлось несколько получателей. Кому платим?")
                 else:
-                    return self._ask(req, st, steps, add, history, text, "recipient", self._known_recipients(ctx, add),
-                                     f"Не нашёл получателя «{s.recipient_query}» среди ваших контрагентов. Кому платим?")
+                    similar_items = similar(s.recipient_query, self.repo.list_counterparties())
+                    lines = [f"Не нашёл получателя «{s.recipient_query}» среди ваших контрагентов."]
+                    if similar_items:
+                        lines += ["", "Похожие контрагенты:"]
+                        lines += [f"• {cp.name} — УНП {cp.inn}" for cp in similar_items]
+                    lines += ["", "Можно уточнить название или УНП, найти получателя по назначению "
+                              "платежа или выбрать из списка ниже.", "", "Кому платим?"]
+                    return self._ask(req, st, steps, add, history, text, "recipient",
+                                     self._known_recipients(ctx, add), "\n".join(lines))
             elif s.purpose_words:
                 word, found = self._infer_by_purpose(ctx, add, s.purpose_words)
                 if len(found) == 1:
@@ -334,9 +358,12 @@ class BankAgent:
         s = st.slots
         fund = self._tool(ctx, add, "check_funds", {"amount": float(s.amount)}).data
         if not fund["sufficient"]:
-            st.reset()
-            return self._reply(req, "answer", f"Платёж {_fmt(s.amount)} не подготовлен: не хватает "
-                               f"{_fmt(fund['shortfall'])}, на счёте {_fmt(fund['balance'])}.", steps, history, text)
+            return self._ask(
+                req, st, steps, add, history, text, "shortfall", self._shortfall_options(),
+                f"Платёж {_fmt(s.amount)} не подготовлен: не хватает {_fmt(fund['shortfall'])}, "
+                f"на счёте {_fmt(fund['balance'])}.\n\nЧто можно сделать?",
+                decision_title="Недостаточно средств — платёж не подготовлен",
+            )
         res = self._tool(ctx, add, "prepare_payment", {"counterparty_id": s.cp_id, "amount": float(s.amount),
                                                        "purpose": s.purpose or "Платёж контрагенту"})
         if not res.ok:
@@ -350,13 +377,20 @@ class BankAgent:
         if nlu.parse_payment(text):  # новая платёжная команда важнее старой задачи
             st.reset()
             return None
-        informational = nlu.is_balance_question(text) or bool(nlu.parse_transaction_query(text))
+        informational = (nlu.is_balance_question(text) or bool(nlu.parse_transaction_query(text))
+                         or nlu.is_counterparty_list_question(text))
         s = st.slots
         if st.awaiting == "amount":
             amt = nlu.parse_amount(text)
             if amt:
                 s.amount = amt[0]
                 add("decision", "Сумма уточнена пользователем", amount=str(s.amount))
+                return self._advance(req, st, ctx, steps, add, history, text)
+            n = norm(text)
+            if (not any(k in n for k in ("какой", "сколько", "покажи", "чему"))
+                    and set(n.split()) & {"остаток", "остатка", "остатку", "доступную", "весь", "всю"}):
+                s.amount = Decimal(str(self._tool(ctx, add, "get_balance", {}).data["balance"]))
+                add("decision", "Сумма платежа — доступный остаток", amount=str(s.amount))
                 return self._advance(req, st, ctx, steps, add, history, text)
             if informational:  # вопрос про баланс/операции важнее незавершённого платежа
                 st.reset()
@@ -392,10 +426,136 @@ class BankAgent:
             "Не понял, какого получателя вы имеете в виду. Назовите его ещё раз или выберите номер из списка."
         return self._ask(req, st, steps, add, history, text, st.awaiting, st.options, q, keep_attempts=True)
 
+    def _continue_shortfall(self, req, st, text, ctx, steps, add, history) -> ChatResponse | None:
+        """Ответ на варианты при нехватке средств."""
+        if nlu.parse_payment(text):  # новая платёжная команда важнее
+            st.reset()
+            return None
+        if nlu.is_no(text):
+            st.reset()
+            return self._reply(req, "answer", "Хорошо, платёж не подготовлен.", steps, history, text)
+        s = st.slots
+        n = norm(text)
+        chosen = self._match_option(st.options, text)
+        action = chosen.counterparty_id if chosen else None
+        amount = nlu.parse_amount(text)
+        option_only = bool(chosen) and n.isdigit()
+
+        if action == "reduce" or (action is None and amount and not option_only):
+            if amount and not option_only:
+                s.amount = amount[0]
+            elif set(n.split()) & {"остаток", "остатка", "остатку", "остатком",
+                                   "доступную", "доступного", "весь", "всю", "все"}:
+                s.amount = Decimal(str(self._tool(ctx, add, "get_balance", {}).data["balance"]))
+            else:
+                st.awaiting, st.options, st.attempts = "amount", [], 0
+                bal = self._tool(ctx, add, "get_balance", {}).data["balance"]
+                return self._reply(req, "needs_clarification",
+                                   f"На какую сумму уменьшить? На счёте {_fmt(bal)}.",
+                                   steps, history, text)
+            add("decision", "Сумма платежа уменьшена пользователем", amount=str(s.amount))
+            st.awaiting, st.options, st.attempts = None, [], 0
+            return self._advance(req, st, ctx, steps, add, history, text)
+
+        if action == "receipts":
+            return self._recent_ops_answer(req, ctx, steps, add, history, text, "in",
+                                           "Последние поступления")
+        if action == "expenses":
+            return self._recent_ops_answer(req, ctx, steps, add, history, text, "out",
+                                           "Последние расходы")
+        if action == "draft":
+            st.awaiting, st.attempts = "shortfall", 0
+            return self._reply(
+                req, "answer",
+                f"Параметры платежа {_fmt(s.amount)} получателю {s.cp_name} сохранены в этом диалоге. "
+                "Сейчас средств не хватает, поэтому черновик не создан, SMS-код не отправлен и платёж "
+                "не проведён. Когда баланс пополнится, скажите «продолжить платёж» — подготовлю его.",
+                steps, history, text)
+        if any(k in n for k in ("продолж", "попроб", "повтор")):
+            st.awaiting, st.options, st.attempts = None, [], 0
+            return self._advance(req, st, ctx, steps, add, history, text)
+        if (nlu.is_balance_question(text) or nlu.parse_transaction_query(text)
+                or nlu.is_counterparty_list_question(text)):
+            st.reset()
+            return None
+
+        st.attempts += 1
+        if st.attempts >= 2:
+            st.reset()
+            return self._reply(req, "answer",
+                               "Не получилось разобрать ответ. Платёж не подготовлен. "
+                               "Можно уменьшить сумму, проверить поступления или показать расходы.",
+                               steps, history, text)
+        return self._ask(req, st, steps, add, history, text, "shortfall", st.options,
+                         "Что сделать с платежом?", keep_attempts=True)
+
+    def _recent_ops_answer(self, req, ctx, steps, add, history, text, direction: str,
+                           title: str) -> ChatResponse:
+        data = self._tool(ctx, add, "search_transactions", {"direction": direction}).data
+        txs = data["transactions"][:5]
+        if not txs:
+            note = ("Ожидаемых поступлений в данных нет; входящих операций тоже нет."
+                    if direction == "in" else "Расходных операций нет.")
+            return self._reply(req, "answer", note, steps, history, text)
+        header = ("Ожидаемых поступлений в данных нет. Последние поступления:"
+                  if direction == "in" else f"{title}:")
+        lines = [header, ""]
+        for tx in txs:
+            amount = Decimal(str(tx["amount"]))
+            sign = "+" if amount > 0 else "−"
+            lines.append(f"• {_fmt_date(tx['date'])} — {tx['counterparty_name']} — "
+                         f"{sign}{_fmt(abs(amount))}")
+            lines.append(f"  {tx['purpose']}")
+        add("decision", f"Показаны {title.lower()}", count=len(txs))
+        return self._reply(req, "answer", "\n".join(lines), steps, history, text)
+
+    def _continue_tx(self, req, st, text, ctx, steps, add, history) -> ChatResponse | None:
+        """Ответ на уточнение контрагента в запросе операций."""
+        if (nlu.parse_payment(text) or nlu.is_balance_question(text)
+                or nlu.is_counterparty_list_question(text)):
+            st.reset()
+            return None
+        if nlu.parse_transaction_query(text):
+            st.reset()
+            return None
+        tq = st.tx_query
+        if tq is None:
+            st.reset()
+            return None
+        if nlu.is_no(text):
+            st.reset()
+            return self._reply(req, "answer", "Хорошо, операции не показываю. Уточните запрос.",
+                               steps, history, text)
+        chosen = self._match_option(st.options, text)
+        if chosen:
+            # УНП надёжнее названия: у «ООО Ромашка» и «ИП Ромашка» одинаковые слова.
+            tq.counterparty_query = chosen.inn or chosen.name
+        else:
+            q = nlu.recipient_phrase(text)
+            if not q:
+                st.attempts += 1
+                if st.attempts >= 2:
+                    st.reset()
+                    return self._reply(req, "answer",
+                                       "Не получилось разобрать контрагента. Назовите его ещё раз "
+                                       "или напишите «Покажи всех контрагентов».",
+                                       steps, history, text)
+                return self._ask(req, st, steps, add, history, text, "tx_counterparty", st.options,
+                                 "Уточните контрагента: назовите его или выберите номер из списка.",
+                                 keep_attempts=True,
+                                 decision_title="Нужно уточнить контрагента для операций")
+            tq.counterparty_query = q
+        st.awaiting, st.options, st.attempts = None, [], 0
+        return self._transactions_answer(req, tq, st, ctx, steps, add, history, text)
+
     @staticmethod
     def _match_option(options: list[Option], text: str) -> Option | None:
         if not options:
             return None
+        exact = norm(text)
+        for option in options:
+            if exact == norm(option.name):
+                return option
         for w in norm(text).split():
             idx = None
             if w.isdigit():
@@ -427,6 +587,12 @@ class BankAgent:
         return "", []
 
     def _known_recipients(self, ctx, add) -> list[Option]:
+        data = self._tool(ctx, add, "list_counterparties", {}).data
+        items = data.get("counterparties") or []
+        if items:
+            return [Option(cp["name"], cp["counterparty_id"], cp.get("inn", ""))
+                    for cp in items[:5]]
+        # Совместимость с репозиториями без list_counterparties: берём из истории.
         d = self._tool(ctx, add, "search_transactions", {"direction": "out"}).data
         seen: dict[str, str] = {}
         for t in d["transactions"]:
@@ -434,15 +600,21 @@ class BankAgent:
                 seen.setdefault(t["counterparty_id"], t["counterparty_name"])
         return [Option(n, i) for i, n in list(seen.items())[:5]]
 
+    @staticmethod
+    def _shortfall_options() -> list[Option]:
+        actions = ("reduce", "receipts", "expenses", "draft")
+        return [Option(text, action) for text, action in zip(SHORTFALL_OPTION_TEXTS, actions)]
+
     def _ask(self, req, st, steps, add, history, text, awaiting, options, question,
-             keep_attempts: bool = False) -> ChatResponse:
+             keep_attempts: bool = False, decision_title: str | None = None) -> ChatResponse:
         attempts = st.attempts if keep_attempts else 0
         st.awaiting, st.question, st.options, st.attempts = awaiting, question, options, attempts
         msg = question
         if options:
             msg += "\n\n" + "\n".join(f"{i}) {o.name}" for i, o in enumerate(options, 1)) + \
                    "\n\nОтветьте номером или названием."
-        add("decision", "Нужно уточнение — платёж ещё не подготовлен", options=[o.name for o in options])
+        add("decision", decision_title or "Нужно уточнение — платёж ещё не подготовлен",
+            options=[o.name for o in options])
         return self._reply(req, "needs_clarification", msg, steps, history, text)
 
     # ============================================================ подтверждение SMS
@@ -529,8 +701,21 @@ class BankAgent:
             lines.append(f"• Банк: {acc['bank_name']}{bic}")
         return self._reply(req, "answer", "\n".join(lines), steps, history, text)
 
+    # ============================================================ контрагенты
+    def _counterparties_answer(self, req, ctx, steps, add, history, text) -> ChatResponse:
+        data = self._tool(ctx, add, "list_counterparties", {}).data
+        items = data["counterparties"]
+        if not items:
+            return self._reply(req, "answer", "У вас пока нет сохранённых контрагентов.",
+                               steps, history, text)
+        lines = [f"Ваши контрагенты: {data['count']}.", ""]
+        for cp in items:
+            lines.append(f"• {cp['name']} — УНП {cp['inn']}")
+        add("decision", "Показан список контрагентов", count=data["count"])
+        return self._reply(req, "answer", "\n".join(lines), steps, history, text)
+
     # ============================================================ операции
-    def _transactions_answer(self, req, tq: nlu.TransactionQuery, ctx, steps, add, history,
+    def _transactions_answer(self, req, tq: nlu.TransactionQuery, st, ctx, steps, add, history,
                              text) -> ChatResponse:
         """Детерминированная выписка: период разобран правилами, список и итоги — из банка."""
         args: dict = {"direction": tq.direction}
@@ -538,19 +723,43 @@ class BankAgent:
             args["date_from"] = tq.date_from.isoformat()
         if tq.date_to:
             args["date_to"] = tq.date_to.isoformat()
+        if tq.text_query:
+            args["text_query"] = tq.text_query
         counterparty_name = None
         if tq.counterparty_query:
             found = self._tool(ctx, add, "find_counterparty", {"query": tq.counterparty_query}).data
             if found["best"]:
                 counterparty_name = found["best"]["name"]
-                args["counterparty_query"] = counterparty_name
-            elif not found["ambiguous"]:
-                add("decision", f"Контрагент «{tq.counterparty_query}» не найден", ok=False)
-                return self._reply(req, "answer",
-                                   f"Контрагент «{tq.counterparty_query}» не найден среди ваших контрагентов. "
-                                   "Уточните название.", steps, history, text)
+                # УНП фильтрует точно; одинаковые названия у разных юрлиц — нет.
+                args["counterparty_query"] = (tq.counterparty_query if tq.counterparty_query.isdigit()
+                                              else counterparty_name)
+            elif found["ambiguous"]:
+                options = [Option(m["name"], m["counterparty_id"], m.get("inn", ""))
+                           for m in found["tied"]]
+                st.tx_query = tq
+                return self._ask(
+                    req, st, steps, add, history, text, "tx_counterparty", options,
+                    f"По запросу «{tq.counterparty_query}» нашлось несколько контрагентов. "
+                    "По какому показать операции?",
+                    decision_title="Нужно уточнить контрагента для операций",
+                )
             else:
-                args["counterparty_query"] = tq.counterparty_query
+                similar_items = similar(tq.counterparty_query, self.repo.list_counterparties())
+                lines = [f"Контрагент «{tq.counterparty_query}» не найден среди ваших контрагентов."]
+                if tq.counterparty_query.isdigit():
+                    lines[0] = f"Контрагент с УНП {tq.counterparty_query} не найден."
+                if similar_items:
+                    lines += ["", "Похожие контрагенты:"]
+                    lines += [f"• {cp.name} — УНП {cp.inn}" for cp in similar_items]
+                lines += [
+                    "",
+                    "Можно:",
+                    "• уточнить название или УНП;",
+                    "• найти по назначению: «Покажи операции по назначению материалы»;",
+                    "• посмотреть всех контрагентов: «Покажи всех контрагентов».",
+                ]
+                add("decision", f"Контрагент «{tq.counterparty_query}» не найден", ok=False)
+                return self._reply(req, "answer", "\n".join(lines), steps, history, text)
         data = self._tool(ctx, add, "search_transactions", args).data
         kind = {"in": "Поступления", "out": "Списания", "any": "Операции"}[tq.direction]
         if tq.date_from and tq.date_to:
@@ -559,6 +768,8 @@ class BankAgent:
         else:
             period = "за всё время"
         subject = f" по контрагенту {counterparty_name}" if counterparty_name else ""
+        if tq.text_query:
+            subject += f" по назначению «{tq.text_query}»"
         add("decision", "Запрос операций разобран правилами; найдено 0 операций" if not data["count"]
             else "Запрос операций разобран правилами (LLM не потребовался)",
             period=period, direction=tq.direction, found=data["count"],
@@ -685,6 +896,168 @@ class BankAgent:
         add("classify", f"Тип запроса: {intent.intent}", source=intent.source)
         return intent.intent != "off_topic"
 
+    # ============================================================ direct AI: защита от неоднозначности
+    def _clarify_existing(self, req, st, steps, add, history, awaiting, options, question,
+                          slots: PaymentSlots | None = None, tx_query=None,
+                          decision_title: str | None = None) -> ChatResponse:
+        """Уточнение после tool call: реплика пользователя уже лежит в истории."""
+        st.reset()
+        if slots is not None:
+            st.slots = slots
+        st.tx_query = tx_query
+        st.awaiting, st.question, st.options, st.attempts = awaiting, question, options, 0
+        msg = question
+        if options:
+            msg += "\n\n" + "\n".join(f"{i}) {o.name}" for i, o in enumerate(options, 1)) + \
+                   "\n\nОтветьте номером или названием."
+        add("decision", decision_title or "Нужно уточнение — действие не выполнено",
+            options=[o.name for o in options])
+        history.append({"role": "assistant", "content": msg})
+        return self._resp(req, "needs_clarification", msg, steps, history=history)
+
+    def _direct_shortfall(self, req, st, steps, add, history, data, payment_ctx) -> ChatResponse:
+        amount = Decimal(str(data.get("amount") or payment_ctx.get("amount") or 0))
+        balance = Decimal(str(data.get("balance") or 0))
+        shortfall = Decimal(str(data.get("shortfall")
+                                or max(amount - balance, Decimal(0))))
+        best = payment_ctx.get("best") or {}
+        if not best and payment_ctx.get("recipient_query"):
+            query = payment_ctx["recipient_query"]
+            found = self.repo.find_counterparties(query)
+            picked = pick(rank(query, found))
+            if picked.best:
+                best = picked.best.model_dump(mode="json")
+                payment_ctx["best"] = best
+        slots = PaymentSlots(
+            amount=amount if amount > 0 else None,
+            recipient_query=payment_ctx.get("recipient_query"),
+            purpose=payment_ctx.get("purpose") or "Платёж контрагенту",
+            cp_id=best.get("counterparty_id"),
+            cp_name=best.get("name"),
+        )
+        return self._clarify_existing(
+            req, st, steps, add, history, "shortfall", self._shortfall_options(),
+            f"Платёж {_fmt(amount)} не подготовлен: не хватает {_fmt(shortfall)}, "
+            f"на счёте {_fmt(balance)}.\n\nЧто можно сделать?",
+            slots=slots,
+            decision_title="Недостаточно средств — платёж не подготовлен",
+        )
+
+    @staticmethod
+    def _tx_query_from_args(args: dict) -> nlu.TransactionQuery:
+        def as_date(value):
+            if isinstance(value, date):
+                return value
+            try:
+                return date.fromisoformat(str(value))
+            except (TypeError, ValueError):
+                return None
+
+        direction = args.get("direction") or "any"
+        return nlu.TransactionQuery(
+            date_from=as_date(args.get("date_from")),
+            date_to=as_date(args.get("date_to")),
+            direction=direction if direction in ("in", "out", "any") else "any",
+            counterparty_query=args.get("counterparty_query"),
+            text_query=args.get("text_query"),
+        )
+
+    def _intercept_direct_tool(self, req, st, ctx, steps, add, history, name, args, res,
+                               payment_ctx: dict, payment_request: bool) -> ChatResponse | None:
+        """Детерминированно закрывает дыры direct-AI: неоднозначность и нехватка средств."""
+        name = self.registry.resolve(name) or name
+        args = normalize_tool_args(name, args)
+        data = res.data or {}
+        if name == "find_counterparty":
+            if args.get("query"):
+                payment_ctx["recipient_query"] = args["query"]
+            if data.get("best"):
+                payment_ctx["best"] = data["best"]
+            if data.get("ambiguous"):
+                query = payment_ctx.get("recipient_query") or args.get("query")
+                slots = PaymentSlots(
+                    amount=payment_ctx.get("amount"),
+                    recipient_query=query,
+                    purpose=payment_ctx.get("purpose"),
+                )
+                options = [Option(m["name"], m["counterparty_id"], m.get("inn", ""))
+                           for m in data.get("tied", [])]
+                return self._clarify_existing(
+                    req, st, steps, add, history, "recipient", options,
+                    f"По запросу «{query}» нашлось несколько получателей. Кому платим?",
+                    slots=slots,
+                    decision_title="Нужно уточнить получателя — платёж ещё не подготовлен",
+                )
+            if data.get("not_found"):
+                query = args.get("query") or payment_ctx.get("recipient_query")
+                similar_items = data.get("similar") or []
+                lines = [f"Не нашёл получателя «{query}» среди ваших контрагентов."]
+                if similar_items:
+                    lines += ["", "Похожие контрагенты:"]
+                    lines += [f"• {cp['name']} — УНП {cp.get('inn', '')}" for cp in similar_items]
+                lines += ["", "Можно уточнить название или УНП, найти получателя по назначению "
+                          "платежа или выбрать из списка ниже.", "", "Кому платим?"]
+                slots = PaymentSlots(
+                    amount=payment_ctx.get("amount"),
+                    recipient_query=query,
+                    purpose=payment_ctx.get("purpose"),
+                )
+                return self._clarify_existing(
+                    req, st, steps, add, history, "recipient",
+                    self._known_recipients(ctx, add), "\n".join(lines), slots=slots,
+                    decision_title="Получатель не найден — нужен выбор",
+                )
+        if name == "check_funds":
+            if args.get("amount") is not None:
+                payment_ctx["amount"] = Decimal(str(args["amount"]))
+            if (not data.get("sufficient")
+                    and (payment_request or payment_ctx.get("best")
+                         or payment_ctx.get("recipient_query"))):
+                return self._direct_shortfall(req, st, steps, add, history, data, payment_ctx)
+        if name == "prepare_payment":
+            if args.get("amount") is not None:
+                payment_ctx["amount"] = Decimal(str(args["amount"]))
+            if args.get("purpose"):
+                payment_ctx["purpose"] = args["purpose"]
+            if not payment_ctx.get("best") and args.get("counterparty_id"):
+                cp = self.repo.get_counterparty(args["counterparty_id"])
+                if cp:
+                    payment_ctx["best"] = cp.model_dump(mode="json")
+            if not res.ok and data.get("error") == "INSUFFICIENT_FUNDS":
+                return self._direct_shortfall(req, st, steps, add, history, data, payment_ctx)
+        if name == "search_transactions":
+            if data.get("ambiguous"):
+                query = data.get("query") or args.get("counterparty_query")
+                options = [Option(m["name"], m["counterparty_id"], m.get("inn", ""))
+                           for m in data.get("tied", [])]
+                return self._clarify_existing(
+                    req, st, steps, add, history, "tx_counterparty", options,
+                    f"По запросу «{query}» нашлось несколько контрагентов. "
+                    "По какому показать операции?",
+                    tx_query=self._tx_query_from_args(args),
+                    decision_title="Нужно уточнить контрагента для операций",
+                )
+            if data.get("not_found"):
+                query = data.get("query") or args.get("counterparty_query")
+                similar_items = data.get("similar") or []
+                lines = [f"Контрагент «{query}» не найден среди ваших контрагентов."]
+                if str(query or "").isdigit():
+                    lines[0] = f"Контрагент с УНП {query} не найден."
+                if similar_items:
+                    lines += ["", "Похожие контрагенты:"]
+                    lines += [f"• {cp['name']} — УНП {cp.get('inn', '')}" for cp in similar_items]
+                lines += [
+                    "",
+                    "Можно:",
+                    "• уточнить название или УНП;",
+                    "• найти по назначению: «Покажи операции по назначению материалы»;",
+                    "• посмотреть всех контрагентов: «Покажи всех контрагентов».",
+                ]
+                history.append({"role": "assistant", "content": "\n".join(lines)})
+                add("decision", f"Контрагент «{query}» не найден", ok=False)
+                return self._resp(req, "answer", "\n".join(lines), steps, history=history)
+        return None
+
     # ============================================================ LLM-цикл
     def _llm_loop(self, req, st, user_text, llm_text, ctx, steps, add, history, mark) -> ChatResponse:
         # В историю (её видит пользователь после перезагрузки) идёт исходная реплика, а модели — llm_text.
@@ -695,6 +1068,13 @@ class BankAgent:
         direct_ai = getattr(self.router, "ai_first", False)
         read_tool = _preferred_bank_tool(user_text) if direct_ai else None
         payment_request = bool(nlu.parse_payment(user_text)) if direct_ai else False
+        payment_intent = nlu.parse_payment(user_text) if direct_ai else None
+        payment_ctx: dict = {
+            "recipient_query": payment_intent.recipient if payment_intent else None,
+            "purpose": payment_intent.purpose if payment_intent else None,
+            "amount": payment_intent.amount if payment_intent else None,
+            "best": None,
+        }
         payment_recovery_attempted = False
         read_complete = False
         read_results: list[dict] = []
@@ -814,6 +1194,7 @@ class BankAgent:
                                 "date_to": query.date_to.isoformat() if query.date_to else None,
                                 "direction": query.direction,
                                 "counterparty_query": query.counterparty_query,
+                                "text_query": query.text_query,
                             }
                     elif preferred_tool == "forecast_finances":
                         query = nlu.parse_forecast_query(user_text)
@@ -824,6 +1205,12 @@ class BankAgent:
                     add("decision", "Ответ модели без данных отклонён; приложение вызвало инструмент чтения", ok=res.ok)
                     add("tool_call", preferred_tool, ok=res.ok, args=args,
                         result=_short(res.data))
+                    intercepted = self._intercept_direct_tool(
+                        req, st, ctx, steps, add, history, preferred_tool, args, res,
+                        payment_ctx, payment_request,
+                    )
+                    if intercepted:
+                        return intercepted
                     # Обычный turn в истории, а не orphan role=tool без
                     # предшествующего assistant.tool_calls.
                     history.append({"role": "assistant", "content":
@@ -850,6 +1237,7 @@ class BankAgent:
                 add("decision", "Ответ сформирован")
                 return self._resp(req, "answer", text, steps, history=history)
             history.append(_assistant_dict(msg))
+            round_start = len(history) - 1
             terminal: ToolResult | None = None
             for tc in msg.tool_calls:  # отвечать нужно на ВСЕ tool_calls
                 try:
@@ -865,6 +1253,17 @@ class BankAgent:
                     read_results.append({"tool": tc.function.name, "ok": res.ok, "result": res.data})
                     if self.registry.resolve(tc.function.name) == read_tool:
                         read_complete = True
+                intercepted = self._intercept_direct_tool(
+                    req, st, ctx, steps, add, history, tc.function.name, args, res,
+                    payment_ctx, payment_request,
+                )
+                if intercepted:
+                    # Убираем незавершённый tool-раунд из истории, чтобы не
+                    # оставлять assistant.tool_calls без ответов role=tool.
+                    clarification = history.pop()
+                    del history[round_start:]
+                    history.append(clarification)
+                    return intercepted
                 if res.terminal and not terminal:
                     terminal = res
             if terminal:

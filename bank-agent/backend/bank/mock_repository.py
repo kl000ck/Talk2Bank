@@ -71,6 +71,10 @@ class MockBankRepository(BankRepository):
         """Нечёткий поиск (падежи, опечатки, ООО/ИП); результат отсортирован по точности."""
         return [c for _, c in rank(query, self._counterparties)]
 
+    def list_counterparties(self) -> list[Counterparty]:
+        self._check_available()
+        return sorted(self._counterparties, key=lambda c: c.name)
+
     def get_counterparty(self, counterparty_id: str) -> Counterparty | None:
         self._check_available()
         return next((c for c in self._counterparties if c.counterparty_id == counterparty_id), None)

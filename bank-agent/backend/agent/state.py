@@ -1,12 +1,13 @@
 """Состояние диалога: активная задача, последний вопрос агента, слоты платежа."""
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 @dataclass
 class Option:
     name: str            # .name нужен matching.rank
     counterparty_id: str
+    inn: str = ""        # УНП помогает однозначно выбрать контрагента
 
 
 @dataclass
@@ -22,7 +23,8 @@ class PaymentSlots:
     no_confirm_phrase: bool = False
 
 
-Awaiting = Literal["recipient", "amount", "confirm", "llm_question"]
+Awaiting = Literal["recipient", "amount", "confirm", "llm_question",
+                   "shortfall", "tx_counterparty"]
 
 
 @dataclass
@@ -33,7 +35,9 @@ class SessionState:
     slots: PaymentSlots = field(default_factory=PaymentSlots)
     action_id: str | None = None
     attempts: int = 0
+    tx_query: Any = None  # TransactionQuery, ожидающий уточнения контрагента
 
     def reset(self) -> None:
         self.awaiting, self.question, self.options = None, "", []
         self.slots, self.action_id, self.attempts = PaymentSlots(), None, 0
+        self.tx_query = None

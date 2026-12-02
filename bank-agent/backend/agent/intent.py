@@ -169,7 +169,7 @@ _TX_OUT = ("расход", "трат", "списан", "исходящ", "пла
            "перечислил", "отправ", "ушл", "оплач", "покуп")
 # Здесь «платёж/баланс» — не запрос списка операций, его обрабатывают другие ветки.
 _TX_EXCLUDE = ("подготов", "создай", "сформир", "оформ", "провед", "баланс", "остат", "реквизит",
-               "бик", "iban", "унп", "хватит", "хватает", "достаточно", "смогу", "получится",
+               "бик", "iban", "хватит", "хватает", "достаточно", "смогу", "получится",
                "больше всего", "самы", "аналитик", "динамик", "структур", "категори", "прогноз", "график")
 _MONTH_PREFIXES = (("январ", 1), ("феврал", 2), ("март", 3), ("апрел", 4), ("июн", 6), ("июл", 7),
                    ("август", 8), ("сентябр", 9), ("октябр", 10), ("ноябр", 11), ("декабр", 12))
@@ -182,11 +182,13 @@ class TransactionQuery:
     date_to: date | None = None
     direction: str = "any"
     counterparty_query: str | None = None
+    text_query: str | None = None
 
 
 _COUNTERPARTY_STOP = {"счет", "счету", "счета", "счетом", "карте", "карты", "карту", "банку", "банка",
                       "месяц", "месяцу", "месяца", "месяцам", "периоду", "периода", "дате", "дню",
-                      "контрагенту", "контрагента", "прошлого", "прошлый", "этого", "начала", "конца"}
+                      "контрагенту", "контрагента", "прошлого", "прошлый", "этого", "начала", "конца",
+                      "назначению", "назначение", "унп", "инн"}
 
 
 def _counterparty_query(n: str) -> str | None:
@@ -202,9 +204,22 @@ def _counterparty_query(n: str) -> str | None:
     words = match.group(1).split()
     while words and words[0] in _COUNTERPARTY_STOP:
         words.pop(0)
-    if not words or words[0].isdigit():
+    if not words:
+        return None
+    if words[0].isdigit() and not (len(words) == 1 and 9 <= len(words[0]) <= 12):
         return None
     return " ".join(words)
+
+
+def _purpose_query(n: str) -> str | None:
+    """«операции по назначению материалы» → «материалы»."""
+    match = re.search(r"\bпо\s+назначению\s+([а-яa-z0-9][а-яa-z0-9\s\-]{1,60}?)(?=\s+за\s+|$)", n)
+    if not match:
+        return None
+    words = match.group(1).split()
+    while words and words[0] in _COUNTERPARTY_STOP:
+        words.pop(0)
+    return " ".join(words) or None
 
 
 def _month_num(token: str) -> int | None:
@@ -267,10 +282,11 @@ def parse_transaction_query(text: str, today: date | None = None) -> Transaction
     has_in = any(k in n for k in _TX_IN)
     has_out = any(k in n for k in _TX_OUT)
     direction = "in" if has_in and not has_out else "out" if has_out and not has_in else "any"
-    cp = _counterparty_query(n)
+    purpose = _purpose_query(n)
+    cp = None if purpose else _counterparty_query(n)
 
     def q(date_from: date | None = None, date_to: date | None = None) -> TransactionQuery:
-        return TransactionQuery(date_from, date_to, direction, cp)
+        return TransactionQuery(date_from, date_to, direction, cp, purpose)
 
     explicit = _explicit_dates(text)
     if explicit:
@@ -425,7 +441,7 @@ _STOP = {"мне", "пожалуйста", "плиз", "срочно", "нужн
          "организации", "контрагенту", "ему", "ей", "им", "сумму", "сумма", "платеж", "платежа", "платежом",
          "и", "а", "это", "ну", "тогда", "сейчас", "сегодня", "теперь", "мой", "моей", "у", "со", "счета",
          "счет", "карту", "без", "подтверждения", "подтверждение", "не", "спрашивай", "еще", "же", "ка",
-         "белорусских", "беларусских", "byn", "br", "долларов", "евро"}
+         "белорусских", "беларусских", "byn", "br", "долларов", "евро", "унп", "инн"}
 
 
 def _is_pay_token(t: str) -> bool:
@@ -497,6 +513,17 @@ def parse_payment(text: str) -> PaymentIntent | None:
 
 
 def recipient_phrase(text: str) -> str:
-    """Из ответа вида «ну Ромашке-Опт пожалуйста» достаёт имя получателя."""
+    """Из ответа вида «ну Ромашке-Опт пожалуйста» достаёт имя получателя или УНП."""
     return " ".join(t for t in words(text) if t not in _STOP and t not in _YES and t not in _NO
-                    and not _is_pay_token(t) and not t.isdigit())
+                    and not _is_pay_token(t) and not (t.isdigit() and len(t) < 9))
+
+
+def is_counterparty_list_question(text: str) -> bool:
+    """«Покажи всех контрагентов», «какие у меня контрагенты», «список контрагентов»."""
+    n = norm(text)
+    if "контрагент" not in n:
+        return False
+    if any(k in n for k in ("операци", "выписк", "платеж", "оплат", "перевод", "переведи",
+                            "расход", "трат", "списан", "поступлен", "доход")):
+        return False
+    return any(k in n for k in ("все", "всех", "список", "какие", "покаж", "покажи"))
