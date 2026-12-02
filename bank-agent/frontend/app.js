@@ -13,6 +13,24 @@ const state = {
 localStorage.setItem("talk2bank-session", state.sessionId);
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
+const on = (selector, event, handler) =>
+  $$(selector).forEach((element) =>
+    element.addEventListener(event, (event) => handler(element, event)),
+  );
+const setText = (selector, value) => {
+  const element = $(selector);
+  if (element) element.textContent = value;
+};
+const setHidden = (selector, hidden) => {
+  const element = $(selector);
+  if (element) element.hidden = hidden;
+};
+const open = (selector) => $(selector)?.classList.add("open");
+const close = (selector) => $(selector)?.classList.remove("open");
+const scrollTo = (id, block) =>
+  document
+    .getElementById(id)
+    ?.scrollIntoView(block ? { behavior: "smooth", block } : { behavior: "smooth" });
 const money = (value, compact = false) => {
   const number = Number(value || 0);
   if (compact && Math.abs(number) >= 100000)
@@ -33,10 +51,11 @@ const escapeHtml = (value) =>
   );
 
 async function api(path, options = {}) {
+  const { headers = {}, ...request } = options;
   const response = await fetch(path, {
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    ...options,
+    ...request,
+    headers: { "Content-Type": "application/json", ...headers },
   });
   if (!response.ok) {
     let message = `Ошибка ${response.status}`;
@@ -51,6 +70,8 @@ async function api(path, options = {}) {
   }
   return response.json();
 }
+const post = (path, data, headers) =>
+  api(path, { method: "POST", headers, body: JSON.stringify(data) });
 function toast(message, type = "") {
   const element = document.createElement("div");
   element.className = `toast ${type}`;
@@ -63,10 +84,10 @@ function toast(message, type = "") {
   }, 3500);
 }
 function setAuthError(message = "") {
-  $("#authError").textContent = message;
+  setText("#authError", message);
 }
 function showAuth(show) {
-  $("#authScreen").hidden = !show;
+  setHidden("#authScreen", !show);
   document.body.classList.toggle("auth-visible", show);
 }
 function setAuthTab(tab) {
@@ -74,17 +95,16 @@ function setAuthTab(tab) {
     button.classList.toggle("active", button.dataset.authTab === tab),
   );
   const register = tab === "register";
-  $("#loginForm").hidden = register;
-  $("#registerForm").hidden = !register;
-  $("#authTitle").textContent = register
-    ? "Создайте аккаунт"
-    : "С возвращением";
-  $("#authSubtitle").textContent = register
-    ? "Начните управлять финансами бизнеса проще."
-    : "Войдите, чтобы продолжить работу с финансами.";
-  $(".auth-copy .eyebrow").textContent = register
-    ? "НОВЫЙ АККАУНТ"
-    : "ДОБРО ПОЖАЛОВАТЬ";
+  setHidden("#loginForm", register);
+  setHidden("#registerForm", !register);
+  setText("#authTitle", register ? "Создайте аккаунт" : "С возвращением");
+  setText(
+    "#authSubtitle",
+    register
+      ? "Начните управлять финансами бизнеса проще."
+      : "Войдите, чтобы продолжить работу с финансами.",
+  );
+  setText(".auth-copy .eyebrow", register ? "НОВЫЙ АККАУНТ" : "ДОБРО ПОЖАЛОВАТЬ");
   setAuthError();
 }
 function populateUser(user) {
@@ -96,14 +116,13 @@ function populateUser(user) {
     .join("")
     .slice(0, 2)
     .toUpperCase();
-  $("#profileName").textContent = name;
-  $("#profileAvatar").textContent = initials;
-  $("#topAvatar").textContent = initials;
-  $("#profileRole").textContent = user.email;
-  $("#settingsAccountEmail").textContent = `${user.email} · @${user.username}`;
+  setText("#profileName", name);
+  setText("#profileAvatar", initials);
+  setText("#topAvatar", initials);
+  setText("#profileRole", user.email);
+  setText("#settingsAccountEmail", `${user.email} · @${user.username}`);
   const phone = user.phone || "";
-  $("#settingsPhoneLabel").textContent =
-    phone || "Не указан — без него платежи недоступны";
+  setText("#settingsPhoneLabel", phone || "Не указан — без него платежи недоступны");
   $("#settingsPhoneInput").value = phone;
   const now = new Date();
   const greeting =
@@ -114,16 +133,18 @@ function populateUser(user) {
         : now.getHours() < 18
           ? "Добрый день"
           : "Добрый вечер";
-  $("#welcomeDate").textContent = now
-    .toLocaleDateString("ru-RU", {
-      weekday: "long",
-      day: "numeric",
-      month: "long",
-      year: "numeric",
-    })
-    .toUpperCase();
-  $(".welcome-row h1").innerHTML =
-    `${greeting}, ${escapeHtml(name)} <span>✦</span>`;
+  setText(
+    "#welcomeDate",
+    now
+      .toLocaleDateString("ru-RU", {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      })
+      .toUpperCase(),
+  );
+  $(".welcome-row h1").innerHTML = `${greeting}, ${escapeHtml(name)} <span>✦</span>`;
 }
 async function savePhone() {
   const input = $("#settingsPhoneInput");
@@ -134,10 +155,7 @@ async function savePhone() {
     return;
   }
   try {
-    const result = await api("/auth/phone", {
-      method: "POST",
-      body: JSON.stringify({ phone }),
-    });
+    const result = await post("/auth/phone", { phone });
     populateUser(result.user);
     toast("Телефон сохранён — SMS-подтверждение включено", "success");
   } catch (error) {
@@ -160,13 +178,13 @@ async function checkAuth() {
 async function loadTestMode() {
   try {
     const result = await api("/test-mode/status");
-    $("#testModeRow").hidden = !result.enabled;
+    setHidden("#testModeRow", !result.enabled);
     $("#testTopUpBtn").dataset.requiresKey = result.requires_key
       ? "true"
       : "false";
     state.maxPayment = Number(result.max_payment_amount || 1000000);
   } catch {
-    $("#testModeRow").hidden = true;
+    setHidden("#testModeRow", true);
   }
 }
 
@@ -183,54 +201,33 @@ async function topUpTestBalance() {
     headers["X-Test-Mode-Key"] = key;
   }
   try {
-    const result = await api("/test-mode/top-up", {
-      method: "POST",
+    const result = await post(
+      "/test-mode/top-up",
+      { amount: amount.replace(",", "."), purpose },
       headers,
-      body: JSON.stringify({ amount: amount.replace(",", "."), purpose }),
-    });
+    );
     toast(`Баланс пополнен на ${money(result.transaction.amount)}`, "success");
     await loadDashboard();
   } catch (error) {
     toast(error.message || "Не удалось пополнить тестовый баланс");
   }
 }
-async function submitLogin(event) {
+async function submitAuth(event) {
   event.preventDefault();
   setAuthError();
-  const form = new FormData(event.currentTarget);
-  try {
-    const result = await api("/auth/login", {
-      method: "POST",
-      body: JSON.stringify(Object.fromEntries(form)),
-    });
-    populateUser(result.user);
-    showAuth(false);
-    await loadDashboard();
-    await loadChatHistory();
-    toast("Вы успешно вошли", "success");
-  } catch (error) {
-    setAuthError(error.message);
-  }
-}
-async function submitRegister(event) {
-  event.preventDefault();
-  setAuthError();
-  const form = new FormData(event.currentTarget);
-  const data = Object.fromEntries(form);
-  if (data.password !== data.password_confirmation) {
+  const register = event.currentTarget.id === "registerForm";
+  const data = Object.fromEntries(new FormData(event.currentTarget));
+  if (register && data.password !== data.password_confirmation) {
     setAuthError("Пароли не совпадают");
     return;
   }
   try {
-    const result = await api("/auth/register", {
-      method: "POST",
-      body: JSON.stringify(data),
-    });
+    const result = await post(register ? "/auth/register" : "/auth/login", data);
     populateUser(result.user);
     showAuth(false);
     await loadDashboard();
     await loadChatHistory();
-    toast("Аккаунт создан", "success");
+    toast(register ? "Аккаунт создан" : "Вы успешно вошли", "success");
   } catch (error) {
     setAuthError(error.message);
   }
@@ -240,7 +237,7 @@ async function logout() {
     await api("/auth/logout", { method: "POST" });
   } finally {
     state.user = null;
-    $("#settingsModal").classList.remove("open");
+    close("#settingsModal");
     showAuth(true);
     setAuthTab("login");
   }
@@ -262,10 +259,10 @@ function renderAnalytics(data) {
         `<div class="bar-group" title="${item.date}: +${money(item.income)} / -${money(item.expense)}"><i style="height:${Math.max(1, (Number(item.income) / max) * 100)}%"></i><i style="height:${Math.max(1, (Number(item.expense) / max) * 100)}%"></i></div>`,
     )
     .join("");
-  $("#chartMax").textContent = money(max, true);
-  $("#chart75").textContent = money(max * 0.75, true);
-  $("#chart50").textContent = money(max * 0.5, true);
-  $("#chart25").textContent = money(max * 0.25, true);
+  setText("#chartMax", money(max, true));
+  setText("#chart75", money(max * 0.75, true));
+  setText("#chart50", money(max * 0.5, true));
+  setText("#chart25", money(max * 0.25, true));
   const axis = visible.filter(
     (_, index) =>
       index === 0 ||
@@ -476,7 +473,7 @@ function renderEventLog(filter = "all") {
     : '<div class="empty-state">Событий пока нет</div>';
 }
 async function openActivityLog() {
-  $("#activityModal").classList.add("open");
+  open("#activityModal");
   try {
     state.logs = await api("/logs?limit=200");
     renderEventLog($(".log-filter.active")?.dataset.logFilter || "all");
@@ -486,11 +483,11 @@ async function openActivityLog() {
   }
 }
 function openAssistant() {
-  $("#chatDrawer").classList.add("open");
+  open("#chatDrawer");
   setTimeout(() => $("#chatInput").focus(), 350);
 }
 function closeAssistant() {
-  $("#chatDrawer").classList.remove("open");
+  close("#chatDrawer");
 }
 const stepKindNames = {
   classify: "Классификация запроса",
@@ -625,10 +622,7 @@ async function sendPrompt(prompt) {
     '<div class="message-avatar">✦</div><div><p>Анализирую запрос <span class="dots">•••</span></p></div>';
   $("#chatMessages").append(typing);
   try {
-    const data = await api("/chat", {
-      method: "POST",
-      body: JSON.stringify({ session_id: state.sessionId, message: prompt }),
-    });
+    const data = await post("/chat", { session_id: state.sessionId, message: prompt });
     typing.remove();
     appendMessage("assistant", data.message, data.steps, data.explanation);
     if (data.resolved_action) {
@@ -670,13 +664,10 @@ async function confirmPayment(confirm, element) {
     return;
   }
   try {
-    const result = await api("/confirm-action", {
-      method: "POST",
-      body: JSON.stringify({
-        action_id: state.pending.action_id,
-        confirm,
-        code: confirm ? code : null,
-      }),
+    const result = await post("/confirm-action", {
+      action_id: state.pending.action_id,
+      confirm,
+      code: confirm ? code : null,
     });
     // Первый клик только подтверждает показанный черновик и запускает SMS.
     // Платёж ещё не отправлен: обновляем карточку, чтобы пользователь ввёл код.
@@ -729,10 +720,7 @@ async function resendSms(element) {
   const button = element.querySelector("[data-resend]");
   if (button) button.disabled = true;
   try {
-    const result = await api("/confirm-action/resend", {
-      method: "POST",
-      body: JSON.stringify({ action_id: state.pending.action_id }),
-    });
+    const result = await post("/confirm-action/resend", { action_id: state.pending.action_id });
     toast(result.message);
     if (result.sms_debug_code) {
       state.pending.sms_debug_code = result.sms_debug_code;
@@ -752,10 +740,11 @@ async function resendSms(element) {
   }
 }
 function openSettings() {
-  $("#settingsThemeText").textContent = document.body.classList.contains("dark")
-    ? "Светлая тема"
-    : "Тёмная тема";
-  $("#settingsModal").classList.add("open");
+  setText("#settingsThemeText", themeLabel());
+  open("#settingsModal");
+}
+function themeLabel() {
+  return document.body.classList.contains("dark") ? "Светлая тема" : "Тёмная тема";
 }
 function toggleTheme() {
   document.body.classList.toggle("dark");
@@ -763,18 +752,16 @@ function toggleTheme() {
     "talk2bank-theme",
     document.body.classList.contains("dark") ? "dark" : "light",
   );
-  $("#settingsThemeText").textContent = document.body.classList.contains("dark")
-    ? "Светлая тема"
-    : "Тёмная тема";
+  setText("#settingsThemeText", themeLabel());
 }
 function openPalette() {
-  $("#commandPalette").classList.add("open");
+  open("#commandPalette");
   $("#paletteInput").value = "";
   renderSearchResults("");
   setTimeout(() => $("#paletteInput").focus(), 100);
 }
 function closePalette() {
-  $("#commandPalette").classList.remove("open");
+  close("#commandPalette");
 }
 const searchSections = [
   {
@@ -844,9 +831,7 @@ function openSearchSection(id) {
     openAssistant();
     return;
   }
-  document
-    .getElementById(id)
-    ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  scrollTo(id, "start");
 }
 function renderSearchResults(query) {
   const items = $("#paletteItems");
@@ -908,7 +893,7 @@ async function toggleAllTransactions() {
   if (state.showAllTransactions) {
     state.showAllTransactions = false;
     renderTransactions();
-    $("#transactions").scrollIntoView({ behavior: "smooth", block: "start" });
+    scrollTo("transactions");
     return;
   }
   button.disabled = true;
@@ -919,7 +904,7 @@ async function toggleAllTransactions() {
     state.transactionCount = Number(data.count || state.transactions.length);
     state.showAllTransactions = true;
     renderTransactions();
-    $("#transactions").scrollIntoView({ behavior: "smooth", block: "start" });
+    scrollTo("transactions");
     toast(`Показаны все операции: ${state.transactionCount}`, "success");
   } catch (error) {
     button.disabled = false;
@@ -931,18 +916,13 @@ async function toggleAllTransactions() {
 document.addEventListener("DOMContentLoaded", () => {
   if (localStorage.getItem("talk2bank-theme") === "dark")
     document.body.classList.add("dark");
-  $$(".auth-tab").forEach((button) =>
-    button.addEventListener("click", () => setAuthTab(button.dataset.authTab)),
-  );
-  $("#loginForm").addEventListener("submit", submitLogin);
-  $("#registerForm").addEventListener("submit", submitRegister);
-  $$(".password-toggle").forEach((button) =>
-    button.addEventListener("click", () => {
-      const input = button.previousElementSibling;
-      input.type = input.type === "password" ? "text" : "password";
-      button.textContent = input.type === "password" ? "Показать" : "Скрыть";
-    }),
-  );
+  on(".auth-tab", "click", (button) => setAuthTab(button.dataset.authTab));
+  on("#loginForm, #registerForm", "submit", (form, event) => submitAuth(event));
+  on(".password-toggle", "click", (button) => {
+    const input = button.previousElementSibling;
+    input.type = input.type === "password" ? "text" : "password";
+    button.textContent = input.type === "password" ? "Показать" : "Скрыть";
+  });
   $("#openAssistant").addEventListener("click", openAssistant);
   $("#closeAssistant").addEventListener("click", closeAssistant);
   $("#drawerBackdrop").addEventListener("click", closeAssistant);
@@ -963,37 +943,22 @@ document.addEventListener("DOMContentLoaded", () => {
   );
   $("#topAvatar").addEventListener("click", openSettings);
   $("#loadMore").addEventListener("click", toggleAllTransactions);
-  $$(".suggestions button, .chat-suggestions button").forEach((button) =>
-    button.addEventListener("click", () => sendPrompt(button.dataset.prompt)),
+  on(".suggestions button, .chat-suggestions button", "click", (button) =>
+    sendPrompt(button.dataset.prompt),
   );
-  $$(".filter-btn").forEach((button) =>
-    button.addEventListener("click", () => {
-      $$(".filter-btn").forEach((item) => item.classList.remove("active"));
-      button.classList.add("active");
-      state.filter = button.dataset.filter;
-      state.showAllTransactions = false;
-      renderTransactions();
-    }),
-  );
-  $$("[data-scroll]").forEach((button) =>
-    button.addEventListener("click", () =>
-      document
-        .getElementById(button.dataset.scroll)
-        ?.scrollIntoView({ behavior: "smooth" }),
-    ),
-  );
-  $$("[data-settings]").forEach((button) =>
-    button.addEventListener("click", (event) => {
-      event.preventDefault();
-      openSettings();
-    }),
-  );
-  $("#closeSettings")?.addEventListener("click", () =>
-    $("#settingsModal").classList.remove("open"),
-  );
-  $(".settings-backdrop")?.addEventListener("click", () =>
-    $("#settingsModal").classList.remove("open"),
-  );
+  on(".filter-btn", "click", (button) => {
+    $$(".filter-btn").forEach((item) => item.classList.remove("active"));
+    button.classList.add("active");
+    state.filter = button.dataset.filter;
+    state.showAllTransactions = false;
+    renderTransactions();
+  });
+  on("[data-scroll]", "click", (button) => scrollTo(button.dataset.scroll));
+  on("[data-settings]", "click", (button, event) => {
+    event.preventDefault();
+    openSettings();
+  });
+  on("#closeSettings, .settings-backdrop", "click", () => close("#settingsModal"));
   $("#settingsTheme").addEventListener("click", toggleTheme);
   $("#savePhoneBtn")?.addEventListener("click", savePhone);
   $("#testTopUpBtn")?.addEventListener("click", topUpTestBalance);
@@ -1006,19 +971,12 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
   $("#openActivityLog").addEventListener("click", openActivityLog);
-  $("#closeActivityLog").addEventListener("click", () =>
-    $("#activityModal").classList.remove("open"),
-  );
-  $(".activity-backdrop").addEventListener("click", () =>
-    $("#activityModal").classList.remove("open"),
-  );
-  $$(".log-filter").forEach((button) =>
-    button.addEventListener("click", () => {
-      $$(".log-filter").forEach((item) => item.classList.remove("active"));
-      button.classList.add("active");
-      renderEventLog(button.dataset.logFilter);
-    }),
-  );
+  on("#closeActivityLog, .activity-backdrop", "click", () => close("#activityModal"));
+  on(".log-filter", "click", (button) => {
+    $$(".log-filter").forEach((item) => item.classList.remove("active"));
+    button.classList.add("active");
+    renderEventLog(button.dataset.logFilter);
+  });
   $(".palette-backdrop").addEventListener("click", closePalette);
   $("#paletteInput").addEventListener("input", (event) =>
     renderSearchResults(event.target.value),
@@ -1026,11 +984,11 @@ document.addEventListener("DOMContentLoaded", () => {
   const consent =
     localStorage.getItem("talk2bank-cookie-consent") ||
     document.cookie.includes("talk2bank_cookie_consent=");
-  if (!consent) $("#cookieConsent").hidden = false;
+  if (!consent) setHidden("#cookieConsent", false);
   const saveCookieChoice = (choice) => {
     localStorage.setItem("talk2bank-cookie-consent", choice);
     document.cookie = `talk2bank_cookie_consent=${choice}; Max-Age=31536000; Path=/; SameSite=Lax`;
-    $("#cookieConsent").hidden = true;
+    setHidden("#cookieConsent", true);
   };
   $("#acceptCookies").addEventListener("click", () => {
     saveCookieChoice("all");
@@ -1044,7 +1002,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (event.key === "Escape") {
       closePalette();
       closeAssistant();
-      $("#settingsModal").classList.remove("open");
+      close("#settingsModal");
     }
   });
   checkAuth();
