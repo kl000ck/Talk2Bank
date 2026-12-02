@@ -1,5 +1,6 @@
 """Проверка целостности канонического набора реальных данных VADAROD."""
 from backend.bank.dataset import categorize, get_dataset
+from backend.bank.matching import rank
 
 
 def test_dataset_contains_all_source_records():
@@ -41,3 +42,11 @@ def test_category_inference_from_real_purposes():
     assert categorize("Оплата по акту за монтажные работы") == "services"
     assert categorize("Аренда офиса за месяц") == "rent"
     assert categorize("Налог на прибыль") == "tax"
+
+
+def test_unp_lookup_uses_exact_match_for_nine_digit_identifiers():
+    dataset = get_dataset()
+    items = list(dataset.counterparties.values())
+
+    assert [item.counterparty_id for _, item in rank("200000101", items)] == ["CP-001"]
+    assert rank("2000000104", items) == []

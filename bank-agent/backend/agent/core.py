@@ -10,6 +10,7 @@
   6. после API-результата Gemma формирует финальный текст без права выдумывать данные;
   7. legacy/fallback-режим сохраняет детерминированные ветки и отдельное понимание."""
 import json
+import re
 from datetime import date
 from decimal import Decimal
 
@@ -111,6 +112,78 @@ def _preferred_bank_tool(text: str) -> str | None:
     return None
 
 
+def _is_counterparty_lookup(text: str) -> bool:
+    """Определяет самостоятельный запрос к справочнику контрагентов.
+
+    Ответ на такой запрос нельзя отдавать на усмотрение LLM: после пустого
+    результата модель иногда придумывает название и УНП. Источником истины
+    здесь является только результат ``find_counterparty``.
+    """
+    if (nlu.parse_payment(text) or nlu.parse_transaction_query(text)
+            or nlu.parse_forecast_query(text)):
+        return False
+    normalized = norm(text)
+    # Собственные реквизиты и общие вопросы не являются поиском получателя.
+    return bool(re.fullmatch(r"\d{9,12}", normalized) or re.search(
+        r"\b(?:унп|инн)\s*\d|\b(?:контрагент\w*|получател\w*)\b", normalized))
+
+
+def _counterparty_search_query(text: str) -> str:
+    """Извлекает имя или УНП из самостоятельного запроса пользователя."""
+    text = (text or "").strip()
+    identifier = re.search(
+        r"\b(?:унп|инн)\s*[:№#]?\s*(\d+)\b",
+        text,
+        re.IGNORECASE,
+    )
+    if identifier:
+        return identifier.group(1)
+
+    query = re.sub(
+        r"^\s*(?:найди|найти|покажи|показать|проверь|проверить|определи|узнай|кто\s+такой)\s+",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    query = re.sub(
+        r"^\s*(?:контрагента|контрагент|получателя|получатель)(?:\s+|$)",
+        "",
+        query,
+        flags=re.IGNORECASE,
+    )
+    return query.strip(" ?!.,")
+
+
+def _counterparty_lookup_message(query: str, data: dict) -> tuple[str, str]:
+    """Формирует ответ только из проверенного результата банковского поиска."""
+    best = data.get("best")
+    if best:
+        return (
+            "answer",
+            f"Я нашёл контрагента «{best.get('name', 'без названия')}» "
+            f"с УНП {best.get('inn', 'не указан')}. Источник: банковский справочник. "
+            "Новый контрагент не создавался.",
+        )
+    tied = data.get("tied") or []
+    if tied:
+        options = "\n".join(
+            f"• {item.get('name', 'Без названия')} — УНП {item.get('inn', 'не указан')}"
+            for item in tied
+        )
+        return "needs_clarification", f"Нашлось несколько контрагентов по запросу «{query}»:\n{options}\n\nУточните, кого выбрать."
+    return (
+        "answer",
+        f"Я не нашёл контрагента «{query}» среди ваших контрагентов. "
+        "Проверьте название или УНП/ИНН и повторите запрос.",
+    )
+
+
+def _is_recipient_question(text: str) -> bool:
+    normalized = norm(text)
+    return "?" in text and bool(re.search(
+        r"\bкому\b|\b(?:назовите|укажите|какого|какой)\s+(?:получател|контрагент)", normalized))
+
+
 class BankAgent:
     def __init__(self, router: ModelRouter, repo: BankRepository, registry: ToolRegistry,
                  pending: PendingStore, settings: Settings, sms: SmsService | None = None,
@@ -164,6 +237,23 @@ class BankAgent:
                 resp = self._continue_task(req, st, text, ctx, steps, add, history)
                 if resp:
                     return resp
+
+            if _is_counterparty_lookup(text):
+                return self._counterparty_answer(req, st, text, ctx, steps, add, history)
+
+            # Уточнение получателя может быть задано обычным текстом LLM, а не
+            # через ask_clarification. История переживает рестарт, SessionState —
+            # нет. В обоих случаях проверяем ответ пользователя в справочнике,
+            # а не доверяем названиям/УНП из прежних реплик модели.
+            question = st.question if st.awaiting == "llm_question" else ""
+            if not question and history:
+                last = history[-1]
+                if last.get("role") == "assistant":
+                    question = last.get("content") or ""
+            if (_is_recipient_question(question) and not nlu.parse_payment(text)
+                    and not _needs_bank_tool(text) and not nlu.is_smalltalk(text)
+                    and not nlu.is_yes(text) and not nlu.is_no(text)):
+                return self._counterparty_answer(req, st, text, ctx, steps, add, history)
 
             # В production ModelRouter работает как direct AI-orchestrator:
             # нейросеть получает любой новый запрос, отвечает на приветствия и
@@ -240,6 +330,23 @@ class BankAgent:
                               steps, history=history)
 
     # ============================================================ инструменты
+    def _counterparty_answer(self, req, st, text, ctx, steps, add, history) -> ChatResponse:
+        query = _counterparty_search_query(text)
+        st.reset()
+        if not query:
+            return self._reply(req, "needs_clarification", "Укажите название или УНП/ИНН контрагента.",
+                               steps, history, text)
+        result = self._tool(ctx, add, "find_counterparty", {"query": query})
+        if not result.ok:
+            return self._reply(req, "error", result.data.get("message", "Поиск контрагента недоступен. Повторите позже."),
+                               steps, history, text)
+        status, answer = _counterparty_lookup_message(query, result.data)
+        if result.data.get("ambiguous"):
+            st.awaiting, st.question = "llm_question", "Какого контрагента выбрать?"
+        add("decision", "Результат поиска контрагента сформирован по данным банка",
+            query=query, matches=result.data.get("count", 0))
+        return self._reply(req, status, answer, steps, history, text)
+
     def _understand_query(self, text: str, add) -> UnderstandingResult:
         if not self.s.ai_understanding:
             return UnderstandingResult(normalized_request=text, source="disabled")

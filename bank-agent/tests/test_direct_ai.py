@@ -80,6 +80,30 @@ def test_read_fallback_does_not_add_orphan_tool_message():
     assert not any(m["role"] == "tool" for m in a.sessions["direct"])
 
 
+def test_counterparty_lookup_never_uses_hallucinated_model_answer():
+    a = agent(
+        message(name="find_counterparty", args={"query": "2000000104"}),
+        message("Я нашёл ООО ЛТКМНТ с УНП 2000000104."),
+    )
+
+    response = say(a, "УНП 2000000104")
+
+    assert response.status == "answer"
+    assert "не нашёл" in response.message.lower()
+    assert "лткмгнт" not in response.message.lower()
+
+
+def test_counterparty_lookup_repairs_missing_tool_call_from_model():
+    a = agent(message("Я нашёл ООО ЛТКМНТ с УНП 2000000104."),
+              message("Можно продолжить?"))
+
+    response = say(a, "УНП 2000000104")
+
+    assert response.status == "answer"
+    assert "не нашёл" in response.message.lower()
+    assert any(step.title == "find_counterparty" and step.ok for step in response.steps)
+
+
 def test_forecast_final_keeps_full_token_budget_and_source_data():
     a = agent(message(name="forecast_finances", args={"days": 10, "history_days": 30}), message("Прогноз на 10 дней."))
     r = say(a, "Прогноз на 10 дней")
