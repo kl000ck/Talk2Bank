@@ -16,8 +16,8 @@ from backend.bank.user_repository import UserBankRepository
 from backend.config import get_settings
 from backend.llm.router import ModelRouter
 from backend.logging_setup import get_logs, log_event, setup_logging
-from backend.schemas import (ChatRequest, ChatResponse, ConfirmRequest, ConfirmResponse, ResendSmsRequest,
-                             TestTopUpRequest)
+from backend.schemas import (ChatRequest, ChatResponse, ConfirmRequest, ConfirmResponse, DemoOutageRequest,
+                             ResendSmsRequest, TestTopUpRequest)
 from backend.sms import SmsService
 
 
@@ -46,7 +46,8 @@ def user_agent(user: dict) -> BankAgent:
         s = app.state.settings
         agent = BankAgent(
             app.state.router,
-            UserBankRepository(user_id, owner, DB_PATH, outage=s.mock_bank_outage),
+            UserBankRepository(user_id, owner, DB_PATH, outage=s.mock_bank_outage,
+                               outage_operation=s.mock_bank_outage_operation),
             build_registry(),
             PendingStore(s.pending_ttl_s, s.sms_code_ttl_s, s.sms_max_attempts,
                          s.sms_resend_cooldown_s, s.sms_max_resends),
@@ -119,6 +120,32 @@ def test_mode_status(request: Request) -> dict:
         "requires_key": bool(app.state.settings.test_mode_top_up_key),
         "max_payment_amount": str(app.state.settings.max_payment_amount),
     }
+
+
+@app.get("/demo/outage")
+def demo_outage_status(request: Request) -> dict:
+    """Состояние точечной имитации ошибки банка для показа жюри."""
+    user = require_user(request)
+    settings = app.state.settings
+    if not settings.demo_outage_control:
+        raise HTTPException(404, "Демо-переключатель отключён")
+    repo = user_agent(user).repo
+    return {"enabled": bool(getattr(repo, "outage", False)),
+            "operation": getattr(repo, "outage_operation", "all")}
+
+
+@app.post("/demo/outage")
+def set_demo_outage(req: DemoOutageRequest, request: Request) -> dict:
+    """Включает ошибку только для выбранного банковского метода."""
+    user = require_user(request)
+    settings = app.state.settings
+    if not settings.demo_outage_control:
+        raise HTTPException(404, "Демо-переключатель отключён")
+    repo = user_agent(user).repo
+    repo.outage = req.enabled
+    repo.outage_operation = req.operation
+    log_event("demo_outage_changed", enabled=req.enabled, operation=req.operation)
+    return {"enabled": req.enabled, "operation": req.operation}
 
 
 @app.post("/test-mode/top-up")
@@ -252,7 +279,7 @@ def health(deep: bool = False) -> dict:
         "models": app.state.router.health(deep),
         "sms": {
             "provider": settings.sms_provider,
-            "real_delivery": settings.sms_provider == "webhook",
+            "external_delivery": settings.sms_provider == "webhook",
             "configured": settings.sms_provider == "mock" or bool(settings.sms_webhook_url),
             "debug_code_enabled": settings.sms_debug,
         },

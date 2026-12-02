@@ -1,4 +1,4 @@
-"""Проверка целостности канонического набора реальных данных VADAROD."""
+"""Проверка целостности канонического синтетического набора VADAROD."""
 from backend.bank.dataset import categorize, get_dataset
 from backend.bank.matching import rank
 
@@ -36,7 +36,7 @@ def test_demo_profiles_have_accounts_balances_history_and_counterparties():
         assert all(cid in dataset.counterparties for cid in profile.counterparty_ids)
 
 
-def test_category_inference_from_real_purposes():
+def test_category_inference_from_synthetic_purposes():
     assert categorize("Оплата по договору за товары") == "supplier"
     assert categorize("Оплата по счету за доставку") == "logistics"
     assert categorize("Оплата по акту за монтажные работы") == "services"

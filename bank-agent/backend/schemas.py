@@ -72,6 +72,14 @@ class ResendSmsRequest(BaseModel):
     action_id: str
 
 
+class DemoOutageRequest(BaseModel):
+    enabled: bool = False
+    operation: Literal[
+        "get_account", "search_transactions", "find_counterparty",
+        "create_payment_draft", "execute_payment", "all"
+    ] = "get_account"
+
+
 class TestTopUpRequest(BaseModel):
     """Запрос управляющей функции тестового режима, не инструмент агента."""
     amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)

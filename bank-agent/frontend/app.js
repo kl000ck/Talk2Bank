@@ -168,6 +168,7 @@ async function checkAuth() {
     populateUser(result.user);
     showAuth(false);
     await loadTestMode();
+    await loadDemoOutage();
     await loadDashboard();
     await loadChatHistory();
   } catch {
@@ -185,6 +186,33 @@ async function loadTestMode() {
     state.maxPayment = Number(result.max_payment_amount || 1000000);
   } catch {
     setHidden("#testModeRow", true);
+  }
+}
+async function loadDemoOutage() {
+  try {
+    const result = await api("/demo/outage");
+    setHidden("#demoOutageRow", false);
+    $("#demoOutageOperation").value = result.operation || "get_account";
+    const button = $("#demoOutageBtn");
+    button.dataset.enabled = result.enabled ? "true" : "false";
+    button.textContent = result.enabled ? "Выключить" : "Включить";
+  } catch {
+    setHidden("#demoOutageRow", true);
+  }
+}
+async function toggleDemoOutage() {
+  const button = $("#demoOutageBtn");
+  const enabled = button.dataset.enabled !== "true";
+  try {
+    const result = await post("/demo/outage", {
+      enabled,
+      operation: $("#demoOutageOperation").value,
+    });
+    button.dataset.enabled = result.enabled ? "true" : "false";
+    button.textContent = result.enabled ? "Выключить" : "Включить";
+    toast(result.enabled ? "Имитация ошибки включена" : "Имитация ошибки выключена", result.enabled ? "" : "success");
+  } catch (error) {
+    toast(error.message || "Не удалось изменить режим демо");
   }
 }
 
@@ -225,6 +253,7 @@ async function submitAuth(event) {
     const result = await post(register ? "/auth/register" : "/auth/login", data);
     populateUser(result.user);
     showAuth(false);
+    await loadDemoOutage();
     await loadDashboard();
     await loadChatHistory();
     toast(register ? "Аккаунт создан" : "Вы успешно вошли", "success");
@@ -512,7 +541,30 @@ const stepDetailNames = {
   action_id: "Идентификатор действия",
   error: "Ошибка",
 };
-function stepValue(value) {
+function safeResult(value) {
+  const data = typeof value === "string" ? (() => {
+    try { return JSON.parse(value); } catch { return null; }
+  })() : value;
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return escapeHtml(value);
+  }
+  if (data.error) return escapeHtml(data.message || "Операция не выполнена");
+  if (Object.prototype.hasOwnProperty.call(data, "balance")) {
+    return escapeHtml(`Баланс: ${data.balance} ${data.currency || "BYN"}`);
+  }
+  if (Object.prototype.hasOwnProperty.call(data, "transactions")) {
+    return escapeHtml(`Операций найдено: ${data.count ?? data.transactions.length}; `
+      + `списания: ${data.total_out ?? "0"} BYN`);
+  }
+  if (data.best) return escapeHtml(`Найден контрагент: ${data.best.name || "без названия"}`);
+  if (Object.prototype.hasOwnProperty.call(data, "sufficient")) {
+    return escapeHtml(data.sufficient ? "Средств достаточно" : "Средств недостаточно");
+  }
+  if (data.draft) return escapeHtml("Черновик подготовлен; деньги не списаны");
+  return escapeHtml("Результат получен");
+}
+function stepValue(value, key = "") {
+  if (key === "result") return `<span>${safeResult(value)}</span>`;
   let parsed = value;
   if (typeof value === "string") {
     try {
@@ -522,7 +574,11 @@ function stepValue(value) {
     }
   }
   if (parsed && typeof parsed === "object") {
-    return `<pre>${escapeHtml(JSON.stringify(parsed, null, 2))}</pre>`;
+    return `<span>${Object.entries(parsed)
+      .map(([name, item]) => `${escapeHtml(name)}: ${escapeHtml(
+        item && typeof item === "object" ? JSON.stringify(item) : item,
+      )}`)
+      .join("; ")}</span>`;
   }
   return `<span>${escapeHtml(parsed)}</span>`;
 }
@@ -531,8 +587,8 @@ function renderStepDetail(detail = {}) {
   if (!entries.length) return "";
   return `<div class="step-details">${entries
     .map(
-      ([key, value]) =>
-        `<div class="step-detail-row"><b>${escapeHtml(stepDetailNames[key] || key)}</b><div>${stepValue(value)}</div></div>`,
+        ([key, value]) =>
+        `<div class="step-detail-row"><b>${escapeHtml(stepDetailNames[key] || key)}</b><div>${stepValue(value, key)}</div></div>`,
     )
     .join("")}</div>`;
 }
@@ -961,6 +1017,7 @@ document.addEventListener("DOMContentLoaded", () => {
   on("#closeSettings, .settings-backdrop", "click", () => close("#settingsModal"));
   $("#settingsTheme").addEventListener("click", toggleTheme);
   $("#savePhoneBtn")?.addEventListener("click", savePhone);
+  $("#demoOutageBtn")?.addEventListener("click", toggleDemoOutage);
   $("#testTopUpBtn")?.addEventListener("click", topUpTestBalance);
   $("#logoutBtn").addEventListener("click", logout);
   $("#analyticsPeriod").addEventListener("change", async (event) => {

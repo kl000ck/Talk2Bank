@@ -1,7 +1,8 @@
 """Маршрутизатор моделей.
 Роли:
   * внешняя модель   — оркестратор: tool calling и сложные цепочки;
-  * локальная модель — классификатор + полноценный оркестратор (local_first) или фолбэк.
+  * локальная модель — классификатор + полноценный оркестратор; при external_first
+    она также может использоваться как резервный провайдер.
 Порядок задаётся MODEL_PRIORITY=external_first|local_first.
 Оба клиента используют OpenAI-совместимый API."""
 import json
@@ -150,13 +151,13 @@ def _clean_rewrite(raw: str) -> str:
 class ModelRouter:
     def __init__(self, s: Settings):
         self.s = s
-        # Реальный production-путь: модель сама отвечает на каждый новый
+        # Основной production-путь: модель сама отвечает на каждый новый
         # запрос и сама выбирает инструменты. Отдельные classify/understand/
         # rewrite-вызовы не добавляются перед основным ответом.
         self.ai_first = True
         self.external = (OpenAI(api_key=s.external_api_key, base_url=s.external_base_url or None,
                                 timeout=s.external_timeout_s, max_retries=s.external_max_retries)
-                         if s.external_api_key else None)
+                         if s.enable_external_model and s.external_api_key else None)
         self.local = (OpenAI(base_url=s.local_base_url, api_key=s.local_api_key,
                              timeout=s.local_timeout_s, max_retries=0)
                       if s.enable_local_fallback else None)
@@ -192,7 +193,7 @@ class ModelRouter:
         candidates = self.candidates()
         return candidates[0][0] if candidates else None
 
-    # ---------- оркестрация с фолбэком ----------
+    # ---------- оркестрация с переключением провайдера при ошибке ----------
     def orchestrate(self, messages: list[dict], tools: list[dict],
                     local_messages: list[dict] | None = None,
                     require_tool: bool = False,
@@ -208,7 +209,9 @@ class ModelRouter:
             log_event("model_skipped", level=30, model="all", reason="no models configured")
             raise LLMUnavailableError("Ни внешняя, ни локальная модель не настроены.")
         if self.external is None and self.local is not None:
-            log_event("model_skipped", level=30, model="external", reason="no EXTERNAL_API_KEY")
+            reason = ("external provider disabled by policy"
+                      if not self.s.enable_external_model else "no EXTERNAL_API_KEY")
+            log_event("model_skipped", level=30, model="external", reason=reason)
 
         repair_count = 0
         for index, (label, client, model) in enumerate(candidates):

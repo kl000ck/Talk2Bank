@@ -1,5 +1,5 @@
 """Слой абстракции доступа к банковским данным.
-Чтобы подключить реальный банк — реализуйте BankRepository и подмените в main.py."""
+Чтобы подключить внешний банковский API — реализуйте BankRepository и подмените его в main.py."""
 from abc import ABC, abstractmethod
 from datetime import date
 from decimal import Decimal

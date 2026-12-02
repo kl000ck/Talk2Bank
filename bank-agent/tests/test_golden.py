@@ -1,10 +1,11 @@
-"""Приёмочные (golden) кейсы на реальных данных VADAROD.
+"""Приёмочные (golden) кейсы на синтетическом снимке VADAROD.
 
 LLM подменён: если путь платежа заденет orchestrate — тест упадёт, значит
 платёжные команды обрабатываются правилами, а не «угадайкой» модели.
 """
 import json
 from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace as NS
 
 import pytest
@@ -36,7 +37,7 @@ class FakeRouter:
         self.script, self.intent, self.seen = list(script), intent, []
 
     def classify(self, _):
-        return IntentResult(intent=self.intent, safe=False)  # safe=False как у реальной модели в логах: игнорируется
+        return IntentResult(intent=self.intent, safe=False)  # safe=False у модели игнорируется
 
     def formalize(self, text):
         return text
@@ -48,6 +49,7 @@ class FakeRouter:
 
 
 def agent(script=(), intent="other_banking", **settings):
+    settings.setdefault("sms_debug", True)
     s = Settings(_env_file=None, log_file="logs/test.jsonl", **settings)
     return BankAgent(FakeRouter(script, intent), MockBankRepository(client_id=2000000020),
                      build_registry(), PendingStore(60), s, phone="+79001234567")
@@ -55,6 +57,36 @@ def agent(script=(), intent="other_banking", **settings):
 
 def say(a, text, sid="s"):
     return a.handle_chat(ChatRequest(session_id=sid, message=text))
+
+
+def test_repeat_payment_builds_new_draft_from_latest_operation():
+    a = agent()
+    before = a.repo.get_account().balance
+
+    response = say(a, "Повтори платёж Альфе")
+
+    assert response.status == "needs_confirmation"
+    assert response.pending_action is not None
+    draft = response.pending_action.draft
+    assert draft.counterparty.counterparty_id == "CP-001"
+    assert draft.amount == 840.50
+    assert "новый черновик" in response.message.lower()
+    assert a.repo.get_account().balance == before
+    tool_names = [step.title for step in response.steps if step.kind == "tool_call"]
+    assert tool_names == ["search_transactions", "find_counterparty", "check_funds", "prepare_payment"]
+    assert not any(step.title == "execute_payment" for step in response.steps)
+
+
+def test_repeat_payment_without_recipient_uses_latest_outgoing_operation():
+    a = agent()
+    response = say(a, "Повтори платёж по последней операции")
+
+    assert response.status == "needs_confirmation"
+    assert response.pending_action.draft.counterparty.counterparty_id == "CP-003"
+    assert response.pending_action.draft.amount == Decimal("6750.80")
+    assert [step.title for step in response.steps if step.kind == "tool_call"] == [
+        "search_transactions", "find_counterparty", "check_funds", "prepare_payment",
+    ]
 
 
 # ---------------------------------------------------------------- golden 1
@@ -162,10 +194,10 @@ def test_operations_answered_without_llm(phrase):
     assert a.router.seen == []      # модель не вызывалась и не писала псевдо-вызов
 
 
-def test_operations_lists_real_transactions_and_totals():
+def test_operations_lists_synthetic_transactions_and_totals():
     r = say(agent(), "Покажи операции за ноябрь 2026")
     assert r.status == "answer"
-    assert "18 391,30 BYN" in r.message          # итог по реальным списаниям
+    assert "18 391,30 BYN" in r.message          # итог по синтетическим списаниям
     assert "ООО Альфа" in r.message and "ООО Бета" in r.message and "ООО Гамма" in r.message
     assert "18.11.2026" in r.message and "Оплата по счету № 91" in r.message
 
@@ -307,6 +339,8 @@ def test_why_question_reproduces_previous_bank_facts():
     assert "Факты из банковского API" in explanation.message
     assert "forecast_finances" in explanation.message
     assert result.message.split("Текущий баланс:", 1)[1].split("\n", 1)[0].strip() in explanation.message
+    assert '"balance"' not in explanation.message
+    assert "{" not in explanation.message
 
 
 def test_bank_outage_in_payment_flow():

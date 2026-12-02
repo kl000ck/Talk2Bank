@@ -1,4 +1,4 @@
-"""Реальные данные хакатона VADAROD: клиенты, счета, контрагенты и платёжные документы.
+"""Синтетический снимок предоставленных организаторами данных VADAROD.
 
 JSON в ``data/hakaton_2026.json`` собран из предоставленных .docx:
 - ``Клиенты список`` — 10 клиентов и их счета;
@@ -7,9 +7,9 @@ JSON в ``data/hakaton_2026.json`` собран из предоставленн�
   отсутствующие CP-008/CP-011 восстановлены по реквизитам документов);
 - ``Документы клиента *`` — 30 исполненных платёжных поручений PAYDOCBY.
 
-Приложение использует статический снимок данных, потому что в архиве нет
+Приложение использует статический синтетический снимок, потому что в архиве нет
 рабочего base URL и JWT-токена банка. Слой ``BankRepository`` позволяет позже
-заменить его на реальные вызовы API без изменения агента и UI.
+заменить его на вызовы внешнего API без изменения агента и UI.
 """
 from __future__ import annotations
 
@@ -54,9 +54,6 @@ class ClientProfile:
     name: str
     unp: str
     client_type: str
-    address: str
-    chief_name: str
-    chief_phone: str
     accounts: tuple[AccountSeed, ...]
     counterparty_ids: tuple[str, ...]
     transactions: tuple[Transaction, ...]
@@ -128,9 +125,6 @@ def get_dataset() -> BankDataset:
             name=item["name"],
             unp=item["unp"],
             client_type=item["type"],
-            address=item["address"],
-            chief_name=item["chief_name"],
-            chief_phone=item["chief_phone"],
             accounts=tuple(
                 AccountSeed(number=account["number"], balance=Decimal(account["balance"]))
                 for account in item["accounts"]

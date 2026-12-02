@@ -1,7 +1,7 @@
 """Персистентный банк, изолированный по user_id.
 
-Каждый пользователь закрепляется за одним из демо-клиентов VADAROD. При первом
-обращении счёт, реальный остаток, контрагенты и исполненные платёжные документы
+Каждый пользователь закрепляется за одним из синтетических демо-профилей. При первом
+обращении счёт, синтетический остаток, контрагенты и исполненные платёжные документы
 клиента загружаются в SQLite. Дальнейшие платежи и тестовые пополнения
 сохраняются поверх этого снимка.
 
@@ -24,15 +24,16 @@ from backend.bank.repository import BankRepository
 
 class UserBankRepository(BankRepository):
     def __init__(self, user_id: int, owner: str, db_path: Path, outage: bool = False,
-                 client_id: int | None = None):
+                 client_id: int | None = None, outage_operation: str = "all"):
         self.user_id = user_id
         self.db_path = db_path
         self.outage = outage
+        self.outage_operation = outage_operation
         self.dataset = get_dataset()
         self.profile = (self.dataset.profile(client_id) if client_id is not None
                         else self.dataset.demo_profile_for_user(user_id))
         self.client_id = self.profile.client_id
-        # owner (username) оставлен в сигнатуре для совместимости; владелец счёта — реальный клиент банка.
+        # owner (username) оставлен в сигнатуре; владелец — синтетический демо-профиль.
         self._owner = owner
         self._counterparties = self.dataset.counterparties_for(self.profile)
         self._counterparties_by_id = {item.counterparty_id: item for item in self._counterparties}
@@ -79,7 +80,7 @@ class UserBankRepository(BankRepository):
                 );
                 """
             )
-            # Миграция старых баз: добавляем колонки, появившиеся вместе с реальными данными.
+            # Миграция старых баз: добавляем колонки снимка демо-данных.
             columns = {row["name"] for row in db.execute("PRAGMA table_info(bank_accounts)")}
             for name, ddl in {
                 "profile_id": "TEXT NOT NULL DEFAULT ''",
@@ -107,7 +108,7 @@ class UserBankRepository(BankRepository):
                 )
 
     def _seed(self, db: sqlite3.Connection) -> None:
-        """Загружает счёт, баланс и историю реального клиента."""
+        """Загружает счёт, баланс и историю синтетического демо-профиля."""
         seed = self.profile.primary_account
         db.execute("DELETE FROM bank_transactions WHERE user_id = ?", (self.user_id,))
         db.execute("DELETE FROM bank_payments WHERE user_id = ?", (self.user_id,))
@@ -128,12 +129,26 @@ class UserBankRepository(BankRepository):
               tx.counterparty_name, tx.purpose, tx.category) for tx in self.profile.transactions],
         )
 
-    def _check_available(self) -> None:
-        if self.outage:
-            raise BankError("BANK_UNAVAILABLE", "Банковский сервис временно недоступен. Попробуйте позже.")
+    def _check_available(self, operation: str) -> None:
+        blocked = self.outage and self.outage_operation in ("all", operation)
+        if blocked:
+            labels = {
+                "get_account": "получить баланс и реквизиты",
+                "search_transactions": "получить операции",
+                "find_counterparty": "найти контрагента",
+                "get_counterparty": "получить реквизиты контрагента",
+                "check_funds": "проверить остаток перед платежом",
+                "create_payment_draft": "подготовить черновик платежа",
+                "execute_payment": "провести подтверждённый платёж",
+                "top_up_for_test": "зачислить тестовые средства",
+            }
+            action = labels.get(operation, "выполнить операцию")
+            raise BankError("BANK_UNAVAILABLE", f"Банк недоступен: не удалось {action}: банк вернул ошибку 500. "
+                            "Деньги не изменены. Попробуйте повторить позже; "
+                            "для платежа можно сначала проверить баланс или операции.")
 
     def get_account(self) -> Account:
-        self._check_available()
+        self._check_available("get_account")
         with self._connect() as db:
             row = db.execute("SELECT * FROM bank_accounts WHERE user_id = ?", (self.user_id,)).fetchone()
         return Account(
@@ -151,7 +166,7 @@ class UserBankRepository(BankRepository):
 
     def search_transactions(self, date_from=None, date_to=None, counterparty_query=None, direction="any",
                             min_amount=None, max_amount=None, text_query=None) -> list[Transaction]:
-        self._check_available()
+        self._check_available("search_transactions")
         with self._connect() as db:
             rows = db.execute("SELECT * FROM bank_transactions WHERE user_id = ? ORDER BY tx_date DESC, id DESC", (self.user_id,)).fetchall()
         result = []
@@ -171,16 +186,16 @@ class UserBankRepository(BankRepository):
         return result
 
     def find_counterparties(self, query: str) -> list[Counterparty]:
-        self._check_available()
+        self._check_available("find_counterparty")
         """Нечёткий поиск (падежи, опечатки, ООО/ИП), результат отсортирован по точности."""
         return [counterparty for _, counterparty in rank(query, self._counterparties)]
 
     def get_counterparty(self, counterparty_id: str) -> Counterparty | None:
-        self._check_available()
+        self._check_available("get_counterparty")
         return self._counterparties_by_id.get(counterparty_id)
 
     def create_payment_draft(self, counterparty_id: str, amount: Decimal, purpose: str) -> PaymentDraft:
-        self._check_available()
+        self._check_available("create_payment_draft")
         counterparty = self.get_counterparty(counterparty_id)
         if counterparty is None:
             raise BankError("COUNTERPARTY_NOT_FOUND", f"Контрагент {counterparty_id} не найден.")
@@ -194,7 +209,7 @@ class UserBankRepository(BankRepository):
                             balance_after=balance - amount, created_at=datetime.now(timezone.utc))
 
     def execute_payment(self, draft: PaymentDraft) -> PaymentResult:
-        self._check_available()
+        self._check_available("execute_payment")
         with self._connect() as db:
             existing = db.execute("SELECT result_json FROM bank_payments WHERE user_id = ? AND idempotency_key = ?",
                                   (self.user_id, draft.idempotency_key)).fetchone()
@@ -224,7 +239,7 @@ class UserBankRepository(BankRepository):
         Метод вызывается только отдельным endpoint тестового режима. В реестр
         инструментов агента он намеренно не входит.
         """
-        self._check_available()
+        self._check_available("top_up_for_test")
         if amount <= 0:
             raise BankError("INVALID_AMOUNT", "Сумма пополнения должна быть больше нуля.")
         transaction = Transaction(

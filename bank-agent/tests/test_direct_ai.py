@@ -36,7 +36,7 @@ class DirectRouter:
 
 
 def agent(*script):
-    settings = Settings(_env_file=None, log_file="logs/test.jsonl")
+    settings = Settings(_env_file=None, log_file="logs/test.jsonl", sms_debug=True)
     router = DirectRouter(script)
     return BankAgent(router, MockBankRepository(client_id=2000000020),
                      build_registry(), PendingStore(600), settings, phone="+375291234567")
@@ -67,6 +67,22 @@ def test_balance_is_grounded_and_neural_final_has_system_prompt():
     assert not final[1] and final[2]["final_response"]
     assert final[2]["local_messages"][0]["role"] == "system"
     assert "24950" in final[2]["local_messages"][1]["content"]
+
+
+def test_direct_ai_surfaces_partial_bank_error_with_operation_context():
+    settings = Settings(_env_file=None, log_file="logs/test.jsonl")
+    a = BankAgent(
+        DirectRouter([]),
+        MockBankRepository(client_id=2000000020, outage=True, outage_operation="get_account"),
+        build_registry(), PendingStore(600), settings,
+    )
+
+    response = say(a, "Покажи баланс")
+
+    assert response.status == "error"
+    assert "получить баланс" in response.message
+    assert "500" in response.message
+    assert not a.router.seen
 
 
 def test_read_fallback_does_not_add_orphan_tool_message():

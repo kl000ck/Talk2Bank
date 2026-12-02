@@ -8,14 +8,17 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    # --- Внешняя модель (подключение отключено, пока EXTERNAL_API_KEY пуст) ---
+    # --- Внешняя модель ----------------------------------------------------
+    # Даже случайно оставленный ключ не должен включать передачу банковской
+    # истории наружу. Подключение разрешается только явным флагом.
+    enable_external_model: bool = False
     external_api_key: str = ""
     external_base_url: str | None = None
     external_model: str = "gpt-4o"
     external_timeout_s: float = 30.0
     external_max_retries: int = 1
 
-    # --- Локальная модель (OpenAI-совместимый endpoint) ---
+    # --- Локальный AI-провайдер (OpenAI-совместимый endpoint) ---
     enable_local_fallback: bool = True
     local_base_url: str = "http://127.0.0.1:11434/v1"
     local_api_key: str = "ollama"
@@ -56,10 +59,10 @@ class Settings(BaseSettings):
     pending_ttl_s: int = 600
 
     # --- SMS-подтверждение платежей ---
-    # mock — код пишется в лог и (при SMS_DEBUG) возвращается в UI для демо.
-    # webhook — реальная отправка POST-запросом на SMS_WEBHOOK_URL.
+    # mock — код не пишется в лог; при явном SMS_DEBUG возвращается в UI демо.
+    # webhook — отправка POST-запросом на SMS_WEBHOOK_URL.
     sms_provider: Literal["mock", "webhook"] = "mock"
-    sms_debug: bool = True
+    sms_debug: bool = False
     sms_code_ttl_s: int = 300
     sms_max_attempts: int = 3
     sms_resend_cooldown_s: int = 60
@@ -76,6 +79,9 @@ class Settings(BaseSettings):
 
     # --- Mock-банк ---
     mock_bank_outage: bool = False
+    # Для демо можно отказать только одной операции, а не «уронить» весь банк.
+    mock_bank_outage_operation: str = "get_account"
+    demo_outage_control: bool = True
     # --- Изолированный тестовый режим ---
     # По умолчанию выключен: пополнение не должно существовать в обычной среде.
     test_mode: bool = False

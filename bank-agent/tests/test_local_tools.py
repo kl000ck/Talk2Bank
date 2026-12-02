@@ -54,9 +54,15 @@ def test_local_only_router_does_not_crash_without_external_key():
 
 
 def test_local_first_puts_local_before_external():
-    router = ModelRouter(_settings(external_api_key="test-key", enable_local_fallback=True,
-                                   model_priority="local_first"))
+    router = ModelRouter(_settings(external_api_key="test-key", enable_external_model=True,
+                                       enable_local_fallback=True,
+                                       model_priority="local_first"))
     assert [label for label, _, _ in router.candidates()] == ["local", "external"]
+
+
+def test_external_key_alone_never_enables_external_provider():
+    router = ModelRouter(_settings(external_api_key="accidentally-present"))
+    assert [label for label, _, _ in router.candidates()] == ["local"]
 
 
 def test_clean_rewrite_strips_fence_and_prefix():

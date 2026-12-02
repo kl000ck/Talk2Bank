@@ -157,7 +157,13 @@ def parse_forecast_query(text: str, today: date | None = None) -> ForecastQuery 
 def is_explanation_question(text: str) -> bool:
     n = norm(text)
     return ("почему" in n or "на каком основании" in n or "обоснуй" in n or
-            "как ты решил" in n or "объясни решение" in n)
+            "как ты решил" in n or "объясни решение" in n or
+            "как ты посчитал" in n or "как посчитал" in n or
+            "откуда ты взял" in n or "откуда взял" in n or
+            "на чем основан" in n or "на чем основано" in n or
+            "на чём основан" in n or "на чём основано" in n or
+            "как получилась" in n or "как получился" in n or
+            "как рассчит" in n)
 
 
 # ------------------------------------------------------------------ операции
@@ -446,6 +452,33 @@ class PaymentIntent:
     purpose_words: list[str] = field(default_factory=list)
     currency: str | None = None
     no_confirm_phrase: bool = False
+
+
+@dataclass
+class RepeatPaymentQuery:
+    """Запрос на повторение уже найденной исходящей операции."""
+    recipient_query: str | None = None
+
+
+def parse_repeat_payment(text: str) -> RepeatPaymentQuery | None:
+    """Распознаёт «повтори платёж Альфе» без участия LLM.
+
+    Сам платёж здесь не создаётся: агент сначала читает последнюю операцию,
+    затем получает реквизиты контрагента и только после этого создаёт новый
+    черновик на обычное подтверждение пользователя.
+    """
+    n = norm(text)
+    if not re.search(r"\bповтор\w*\b|\bсделай\w*\s+такой\s+же\b", n):
+        return None
+    if not re.search(r"\b(?:платеж\w*|оплат\w*|перевод\w*)\b", n):
+        return None
+    remainder = re.sub(
+        r"^\s*(?:повтор\w*|сделай\w*\s+такой\s+же)\s+"
+        r"(?:последн\w*\s+)?(?:платеж\w*|оплат\w*|перевод\w*)\s*",
+        "", n,
+    ).strip(" ?!.,")
+    remainder = re.sub(r"^(?:по\s+)?(?:последн\w*\s+)?операци\w*\s*$", "", remainder).strip()
+    return RepeatPaymentQuery(recipient_query=remainder or None)
 
 
 def parse_payment(text: str, include_prepare_only: bool = False) -> PaymentIntent | None:

@@ -220,10 +220,18 @@ class BankAgent:
 
         def add(kind, title, ok=True, model=None, **detail) -> None:
             steps.append(StepRecord(index=len(steps) + 1, kind=kind, title=title, ok=ok, model=model, detail=detail))
-            log_event("agent_step", kind=kind, title=title, ok=ok, model=model, **detail)
+            # Трасса ответа может содержать банковские суммы, реквизиты и
+            # историю операций. Она нужна UI, но не должна целиком попадать в
+            # операционный JSONL-лог. Для лога оставляем только метаданные шага.
+            log_event("agent_step", kind=kind, title=title, ok=ok, model=model,
+                      **{key: value for key, value in detail.items()
+                         if key not in {"result", "args", "original", "formal", "normalized",
+                                        "plan", "entities"}})
 
         text = req.message.strip()
-        log_event("chat_request", message=text)
+        # Не дублируем пользовательскую расшифровку в операционном логе:
+        # полный диалог хранится отдельно в истории сессии.
+        log_event("chat_request", message_length=len(text))
         history = self.sessions.setdefault(req.session_id, [])
         st = self.states.setdefault(req.session_id, SessionState())
         mark = len(history)  # при сбое откатываем незавершённый ход
@@ -255,6 +263,11 @@ class BankAgent:
                 resp = self._continue_task(req, st, text, ctx, steps, add, history)
                 if resp:
                     return resp
+
+            repeat = nlu.parse_repeat_payment(text)
+            if repeat:
+                st.reset()
+                return self._repeat_payment(req, st, repeat, ctx, steps, add, history, text)
 
             if _is_counterparty_lookup(text):
                 return self._counterparty_answer(req, st, text, ctx, steps, add, history)
@@ -410,6 +423,50 @@ class BankAgent:
         return res
 
     # ============================================================ платёж (правила)
+    def _repeat_payment(self, req, st, repeat: nlu.RepeatPaymentQuery, ctx, steps, add,
+                        history, text) -> ChatResponse:
+        """Повторяет найденную исходящую операцию через новый черновик.
+
+        Каноническая цепочка ТЗ здесь намеренно видна в трассе: сначала читаем
+        операцию, затем подтверждаем реквизиты контрагента, затем проверяем
+        средства и создаём новый черновик. Старый платёж не переисполняется.
+        """
+        args = {"direction": "out"}
+        if repeat.recipient_query:
+            args["counterparty_query"] = repeat.recipient_query
+        operations = self._tool(ctx, add, "search_transactions", args)
+        if not operations.ok or not operations.data.get("transactions"):
+            target = f" для «{repeat.recipient_query}»" if repeat.recipient_query else ""
+            return self._reply(req, "answer", f"Не нашёл исходящую операцию{target}, которую можно повторить. "
+                               "Платёж не подготовлен. Укажите получателя или создайте новый платёж.",
+                               steps, history, text)
+        operation = operations.data["transactions"][0]
+        counterparty = None
+        if counterparty is None:
+            found = self._tool(ctx, add, "find_counterparty",
+                               {"query": operation.get("counterparty_name", "")})
+            if not found.ok or not found.data.get("best"):
+                return self._reply(req, "answer", "Реквизиты получателя из операции не найдены. "
+                                   "Платёж не подготовлен; укажите получателя явно.", steps, history, text)
+            counterparty = found.data["best"]
+            add("decision", "Реквизиты получателя восстановлены из найденной операции",
+                recipient=counterparty.get("name"), inn=counterparty.get("inn"))
+
+        amount = abs(Decimal(str(operation["amount"])))
+        st.slots = PaymentSlots(
+            amount=amount,
+            recipient_query=counterparty["name"],
+            purpose=operation.get("purpose") or "Повтор платежа по найденной операции",
+            cp_id=counterparty["counterparty_id"],
+            cp_name=counterparty["name"],
+            note=(f"Основание: операция от {_fmt_date(operation.get('date'))}; "
+                  "создан новый черновик, исходная операция не переисполняется."),
+        )
+        add("decision", "Новый черновик собран по найденной операции",
+            source_tx_id=operation.get("tx_id"), amount=str(amount),
+            purpose=st.slots.purpose)
+        return self._advance(req, st, ctx, steps, add, history, text)
+
     def _start_payment(self, req, st, pi, ctx, steps, add, history, text) -> ChatResponse:
         add("decision", "Платёж распознан правилами (LLM не потребовался)", amount=str(pi.amount),
             recipient=pi.recipient, purpose=pi.purpose)
@@ -908,11 +965,11 @@ class BankAgent:
             if direct_ai and read_tool and not read_complete and not smalltalk:
                 args = _read_tool_args(user_text, read_tool)
                 res = self.registry.execute(read_tool, args, ctx)
+                if not res.ok and res.data.get("error") == "BANK_UNAVAILABLE":
+                    raise BankError("BANK_UNAVAILABLE", res.data.get("message", "Банк недоступен."))
                 read_results.append({"tool": read_tool, "ok": res.ok, "result": res.data})
                 add("decision", "Однозначный запрос сразу передан в банковский API", ok=res.ok)
                 add("tool_call", read_tool, ok=res.ok, args=args, result=_short(res.data))
-                history.append({"role": "assistant", "content":
-                                "Данные банковского API: " + json.dumps(res.data, ensure_ascii=False, default=str)})
                 tool_results_seen = True
                 read_complete = True
                 continue
@@ -968,14 +1025,14 @@ class BankAgent:
                     args: dict = {}
                     args = _read_tool_args(user_text, preferred_tool)
                     res = self.registry.execute(preferred_tool, args, ctx)
+                    if not res.ok and res.data.get("error") == "BANK_UNAVAILABLE":
+                        raise BankError("BANK_UNAVAILABLE", res.data.get("message", "Банк недоступен."))
                     read_results.append({"tool": preferred_tool, "ok": res.ok, "result": res.data})
                     add("decision", "Ответ модели без данных отклонён; приложение вызвало инструмент чтения", ok=res.ok)
                     add("tool_call", preferred_tool, ok=res.ok, args=args,
                         result=_short(res.data))
                     # Обычный turn в истории, а не orphan role=tool без
                     # предшествующего assistant.tool_calls.
-                    history.append({"role": "assistant", "content":
-                                    "Данные банковского API: " + json.dumps(res.data, ensure_ascii=False, default=str)})
                     tool_results_seen = True
                     read_complete = True
                     continue
@@ -1005,7 +1062,11 @@ class BankAgent:
                 except json.JSONDecodeError:
                     args = {}
                 res = self.registry.execute(tc.function.name, args, ctx)
+                if not res.ok and res.data.get("error") == "BANK_UNAVAILABLE":
+                    raise BankError("BANK_UNAVAILABLE", res.data.get("message", "Банк недоступен."))
                 add("tool_call", tc.function.name, ok=res.ok, args=args, result=_short(res.data))
+                # Результат нужен модели только внутри текущего запроса; не
+                # сохраняем сырой банковский payload в долговременной истории.
                 history.append({"role": "tool", "tool_call_id": tc.id,
                                 "content": json.dumps(res.data, ensure_ascii=False, default=str)})
                 tool_results_seen = True
@@ -1103,20 +1164,10 @@ class BankAgent:
             for step in tools:
                 suffix = "" if step.ok else " (ошибка)"
                 result = step.detail.get("result", "")
-                lines.append(f"• `{step.title}`{suffix}: {result}")
-                if step.title == "forecast_finances" and step.ok:
-                    # Отдельные человекочитаемые значения позволяют проверить
-                    # вывод даже при сокращении JSON-трассы.
-                    try:
-                        payload = json.loads(result)
-                        lines.append("  Баланс: " + str(payload.get("balance_display", payload.get("balance", "нет данных"))))
-                        lines.append("  Прогноз расходов: " + str(payload.get("projected_expense_display", payload.get("projected_expense", "нет данных"))))
-                        lines.append("  Расчётный остаток: " + str(payload.get("projected_balance_display", payload.get("projected_balance", "нет данных"))))
-                    except (TypeError, ValueError, json.JSONDecodeError):
-                        pass
+                lines.extend(BankAgent._explain_tool(step.title, result, step.ok, suffix))
         models = sorted({s.model for s in steps if s.model})
         if models:
-            lines.append("**Модели:** " + ", ".join(models) + (" (был переключён фолбэк)" if "local" in models else "") + ".")
+            lines.append("**Модели:** " + ", ".join(models) + ".")
         elif steps:
             lines.append("**Обращений к LLM не потребовалось:** запрос разобран правилами.")
         lines.append({"answer": "**Итог:** ответ построен на данных банка из шагов выше.",
@@ -1125,6 +1176,52 @@ class BankAgent:
                       "refused": "**Итог:** запрос вне допустимой области, действий не выполнялось.",
                       "error": "**Итог:** произошла ошибка; средства не затронуты."}[status])
         return "\n\n".join(lines)
+
+    @staticmethod
+    def _explain_tool(name: str, raw: str, ok: bool, suffix: str) -> list[str]:
+        """Переводит ответ инструмента в факты, а не показывает сырой JSON."""
+        try:
+            data = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        except (TypeError, ValueError, json.JSONDecodeError):
+            data = {}
+        if not isinstance(data, dict):
+            return [f"• `{name}`{suffix}: результат получен."]
+        if not ok:
+            return [f"• `{name}`{suffix}: {data.get('message', 'операция не выполнена')}."]
+        facts: list[str] = [f"• `{name}`: операция выполнена."]
+        if name == "get_balance":
+            facts = [f"• `{name}`: баланс {data.get('balance', 'не указан')} {data.get('currency', 'BYN')}; "
+                     f"счёт {data.get('number', 'не указан')}."]
+        elif name == "search_transactions":
+            facts = [f"• `{name}`: найдено операций — {data.get('count', 0)}; "
+                     f"поступления {data.get('total_in', '0')}, списания {data.get('total_out', '0')} BYN."]
+        elif name == "find_counterparty":
+            best = data.get("best")
+            if best:
+                facts = [f"• `{name}`: найден «{best.get('name', 'без названия')}», "
+                         f"УНП {best.get('inn', 'не указан')}."]
+            elif data.get("tied"):
+                facts = [f"• `{name}`: найдено неоднозначных совпадений — {len(data['tied'])}."]
+            else:
+                facts = [f"• `{name}`: совпадений не найдено."]
+        elif name == "check_funds":
+            facts = [f"• `{name}`: сумма {data.get('amount', 'не указана')}, "
+                     f"баланс {data.get('balance', 'не указан')}; "
+                     f"средств {'достаточно' if data.get('sufficient') else 'недостаточно'}."]
+        elif name == "prepare_payment":
+            draft = data.get("draft") or {}
+            cp = (draft.get("counterparty") or {}).get("name", "получатель не указан")
+            facts = [f"• `{name}`: создан черновик для «{cp}» на "
+                     f"{draft.get('amount', 'не указан')} {draft.get('currency', 'BYN')}; деньги не списаны."]
+        elif name == "forecast_finances":
+            facts = [f"• `{name}`: баланс {data.get('balance_display', data.get('balance', 'нет данных'))}; "
+                     f"оценка расходов {data.get('projected_expense_display', data.get('projected_expense', 'нет данных'))}; "
+                     f"расчётный остаток {data.get('projected_balance_display', data.get('projected_balance', 'нет данных'))}."]
+            assumptions = data.get("assumptions") or []
+            if assumptions:
+                facts.append("**Допущения:**")
+                facts.extend(f"• {item}" for item in assumptions)
+        return facts
 
     # ============================================================ confirm (SMS-код и отмена)
     def confirm(self, action_id: str, confirm: bool, code: str | None = None) -> ConfirmResponse | None:

@@ -1,12 +1,12 @@
 """Отправка SMS-кодов подтверждения платежей.
 
 Провайдеры:
-- mock (по умолчанию) — сообщение пишется в лог, а код возвращается в API
+- mock (по умолчанию) — сообщение не отправляется оператору, а код возвращается в API
   только при SMS_DEBUG=true, чтобы сценарий можно было проверить без шлюза;
 - webhook — POST JSON на SMS_WEBHOOK_URL (можно подключить любой SMS-шлюз
   или собственный релей).
 
-Для production обязательно задайте SMS_PROVIDER=webhook и SMS_DEBUG=false.
+Для production задайте SMS_PROVIDER=webhook и SMS_DEBUG=false.
 """
 from __future__ import annotations
 
@@ -56,9 +56,9 @@ class SmsService:
         masked = mask_phone(phone)
 
         if self.settings.sms_provider == "mock":
-            # В mock-режиме SMS не отправляется оператору связи: код доступен
-            # только в демо-интерфейсе и серверном логе.
-            logger.info("SMS (mock) на %s: %s", masked, text)
+            # Код не попадает в лог. В демо он возвращается только отдельным
+            # полем API, а в production mock вообще должен быть выключен.
+            logger.info("SMS (mock) имитирована для %s", masked)
             return SmsDelivery(
                 provider="mock",
                 phone_masked=masked,

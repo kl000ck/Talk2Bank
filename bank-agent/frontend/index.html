@@ -312,6 +312,15 @@
         <div><b>Тестовый баланс</b><span>Отдельное пополнение для проверки AI-агента. Агент не имеет к нему
             доступа.</span></div><button class="settings-theme" id="testTopUpBtn">Пополнить</button>
       </div>
+      <div class="settings-row" id="demoOutageRow" hidden>
+        <div><b>Имитация ошибки банка</b><span>Точечно возвращает ошибку 500 для выбранной операции — без изменения данных.</span></div>
+        <div class="phone-edit"><select class="select-btn" id="demoOutageOperation">
+          <option value="get_account">Баланс</option>
+          <option value="search_transactions">Операции</option>
+          <option value="find_counterparty">Контрагент</option>
+          <option value="create_payment_draft">Подготовка платежа</option>
+        </select><button class="settings-theme" id="demoOutageBtn">Включить</button></div>
+      </div>
       <div class="settings-row">
         <div><b>Телефон для SMS</b><span id="settingsPhoneLabel">Не указан</span></div>
         <div class="phone-edit"><input class="phone-input" id="settingsPhoneInput" type="tel" autocomplete="tel"

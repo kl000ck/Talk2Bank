@@ -1,6 +1,6 @@
-"""Смоук-тест без реальных LLM: подменяем router скриптованными ответами.
+"""Смоук-тест без внешних LLM: подменяем router скриптованными ответами.
 
-Данные — реальный клиент VADAROD 2000000020 (ИП Васин), остаток 24 950 BYN.
+Данные — синтетический профиль VADAROD 2000000020 (ИП Васин), остаток 24 950 BYN.
 """
 import json
 from types import SimpleNamespace as NS
@@ -40,6 +40,7 @@ class FakeRouter:
 
 
 def make(script, repo=None, formal=None, **overrides):
+    overrides.setdefault("sms_debug", True)
     settings = Settings(_env_file=None, log_file="logs/test.jsonl", **overrides)
     return BankAgent(FakeRouter(script, formal), repo or MockBankRepository(), build_registry(), PendingStore(60),
                      settings, phone="+375291234567")
@@ -89,10 +90,36 @@ def test_clarification_and_insufficient_funds():
 
 
 def test_bank_outage_handled():
-    settings = Settings(_env_file=None, log_file="logs/test.jsonl")
+    settings = Settings(_env_file=None, log_file="logs/test.jsonl", sms_debug=True)
     agent = BankAgent(FakeRouter([]), MockBankRepository(outage=True), build_registry(), PendingStore(60), settings)
     response = agent.handle_chat(ChatRequest(session_id="t4", message="баланс"))
     assert response.status == "error" and "недоступ" in response.message.lower()
+
+
+def test_partial_bank_outage_identifies_failed_operation_and_keeps_other_reads():
+    settings = Settings(_env_file=None, log_file="logs/test.jsonl", sms_debug=True)
+    repo = MockBankRepository(outage=True, outage_operation="search_transactions")
+    agent = BankAgent(FakeRouter([]), repo, build_registry(), PendingStore(60), settings)
+
+    balance = agent.handle_chat(ChatRequest(session_id="partial-balance", message="баланс"))
+    operations = agent.handle_chat(ChatRequest(session_id="partial-operations", message="покажи операции"))
+
+    assert balance.status == "answer"
+    assert operations.status == "error"
+    assert "получить операции" in operations.message
+    assert "500" in operations.message
+    assert "деньги не изменены" in operations.message.lower()
+
+
+def test_chat_request_log_contains_length_not_user_text(monkeypatch):
+    events = []
+    monkeypatch.setattr("backend.agent.core.log_event", lambda event, **fields: events.append((event, fields)))
+    agent = make([])
+
+    agent.handle_chat(ChatRequest(session_id="safe-log", message="баланс с конфиденциальной пометкой"))
+
+    request_events = [fields for event, fields in events if event == "chat_request"]
+    assert request_events == [{"message_length": len("баланс с конфиденциальной пометкой")}]
 
 
 def test_formalized_query_is_used_for_llm_analysis():

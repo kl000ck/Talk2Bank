@@ -1,4 +1,4 @@
-"""Тесты SMS-подтверждения платежа на реальных данных VADAROD."""
+"""Тесты SMS-подтверждения платежа на синтетическом снимке VADAROD."""
 import pytest
 
 from backend.agent.core import BankAgent
@@ -9,6 +9,7 @@ from backend.config import Settings
 from backend.llm.router import IntentResult
 from backend.phone import mask_phone, normalize_phone
 from backend.schemas import ChatRequest
+from backend.sms import SmsService
 
 PHONE = "+375291234567"
 MASKED = "+37 ••• •••-45-67"
@@ -29,7 +30,7 @@ class FakeRouter:
 
 def make_agent(phone: str = PHONE, max_attempts: int = 3,
                resend_cooldown_s: int = 60) -> BankAgent:
-    settings = Settings(_env_file=None, log_file="logs/test.jsonl")
+    settings = Settings(_env_file=None, log_file="logs/test.jsonl", sms_debug=True)
     return BankAgent(
         FakeRouter(), MockBankRepository(), build_registry(),
         PendingStore(60, sms_max_attempts=max_attempts, sms_resend_cooldown_s=resend_cooldown_s),
@@ -52,6 +53,22 @@ def test_phone_normalization_and_masking():
     assert mask_phone(PHONE) == MASKED
     with pytest.raises(ValueError):
         normalize_phone("не телефон")
+
+
+def test_mock_sms_does_not_log_open_code(caplog):
+    settings = Settings(_env_file=None, sms_debug=True)
+    service = SmsService(settings)
+
+    with caplog.at_level("INFO", logger="bank_agent.sms"):
+        delivery = service.send_payment_code(PHONE, "123456", 5000, "ООО Альфа")
+
+    assert delivery.debug_code == "123456"
+    assert "123456" not in caplog.text
+    assert "код" not in caplog.text.lower()
+
+
+def test_sms_debug_is_disabled_by_default():
+    assert Settings(_env_file=None).sms_debug is False
 
 
 def test_payment_requires_sms_code_then_executes():

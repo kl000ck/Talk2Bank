@@ -1,7 +1,7 @@
-"""Golden-кейсы на реальном хранилище приложения (UserBankRepository, SQLite).
+"""Golden-кейсы на хранилище приложения (UserBankRepository, SQLite).
 
 Именно это хранилище подключено в backend/main.py. Пользователь получает
-реального клиента VADAROD: счёт, остаток, контрагентов и исполненные документы.
+синтетического демо-клиента: счёт, остаток, контрагентов и исполненные документы.
 """
 from decimal import Decimal
 
@@ -16,7 +16,7 @@ from tests.test_golden import FakeRouter
 
 def make_agent(db_path, user_id: int = 1) -> BankAgent:
     repo = UserBankRepository(user_id, "tester", db_path)
-    settings = Settings(_env_file=None, log_file="logs/test.jsonl")
+    settings = Settings(_env_file=None, log_file="logs/test.jsonl", sms_debug=True)
     return BankAgent(FakeRouter(), repo, build_registry(), PendingStore(60), settings,
                      phone="+375291234567")
 
@@ -25,7 +25,7 @@ def say(agent: BankAgent, text: str):
     return agent.handle_chat(ChatRequest(session_id="u", message=text))
 
 
-def test_user_repository_seeds_real_client(tmp_path):
+def test_user_repository_seeds_synthetic_client(tmp_path):
     repo = UserBankRepository(1, "tester", tmp_path / "bank.sqlite3")
 
     account = repo.get_account()
@@ -94,7 +94,7 @@ def test_new_low_balance_client_gets_clear_message(tmp_path):
     assert repo.client_id == 2000000032
     assert repo.get_account().balance == Decimal("110")
     agent = BankAgent(FakeRouter(), repo, build_registry(), PendingStore(60),
-                      Settings(_env_file=None, log_file="logs/test.jsonl"),
+                      Settings(_env_file=None, log_file="logs/test.jsonl", sms_debug=True),
                       phone="+375291234567")
 
     response = say(agent, "Оплати Фобосу 5000")

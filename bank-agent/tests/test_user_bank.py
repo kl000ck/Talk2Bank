@@ -90,8 +90,8 @@ def test_test_top_up_rejects_non_positive_amount(tmp_path):
         repo.top_up_for_test(Decimal("0"), "Не должно пройти")
 
 
-def test_old_fake_database_is_reseeded_with_real_client(tmp_path):
-    """База прежней версии без profile_id должна автоматически замениться реальными данными."""
+def test_old_fake_database_is_reseeded_with_synthetic_client(tmp_path):
+    """База прежней версии без profile_id автоматически заменяется демо-данными."""
     db_path = tmp_path / "bank.sqlite3"
     with sqlite3.connect(db_path) as db:
         db.execute(
