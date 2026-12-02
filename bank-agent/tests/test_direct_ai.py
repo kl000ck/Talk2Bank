@@ -166,8 +166,25 @@ def test_payment_retains_tools_after_each_step_and_requires_sms():
 def test_neural_clarification_for_incomplete_payment_is_allowed():
     a = agent(message("Кому и какую сумму перевести?"))
     r = say(a, "Подготовь платёж")
-    assert r.status == "answer" and "сумму" in r.message
+    assert r.status == "needs_clarification" and "сумму" in r.message
     assert not r.pending_action
+    assert not a.router.seen
+
+
+def test_incomplete_payment_draft_does_not_wait_for_local_model():
+    a = agent()
+    r = say(a, "Подготовь черновик нового платежа")
+    assert r.status == "needs_clarification"
+    assert "кому" in r.message.lower()
+    assert not a.router.seen
+
+
+def test_incomplete_payment_with_recipient_does_not_wait_for_local_model():
+    a = agent()
+    r = say(a, "Подготовь платёж Альфе")
+    assert r.status == "needs_clarification"
+    assert "сумм" in r.message.lower()
+    assert not a.router.seen
 
 
 def test_missing_data_is_not_accepted_as_success():

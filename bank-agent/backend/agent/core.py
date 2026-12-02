@@ -183,6 +183,18 @@ class BankAgent:
                 if resp:
                     return resp
 
+            # Неполная платёжная команда не требует дорогого inference:
+            # приложение только собирает обязательные поля и не может
+            # изменить счёт на этом этапе. Это также предотвращает таймаут
+            # Gemma на запросах вроде «Подготовь черновик нового платежа».
+            direct_ai = getattr(self.router, "ai_first", False)
+            payment_intent = (nlu.parse_payment(text, include_prepare_only=True)
+                              if direct_ai else None)
+            if (direct_ai and payment_intent and
+                    (payment_intent.amount is None or payment_intent.recipient is None)):
+                st.reset()
+                return self._start_payment(req, st, payment_intent, ctx, steps, add, history, text)
+
             # В production ModelRouter работает как direct AI-orchestrator:
             # нейросеть получает любой новый запрос, отвечает на приветствия и
             # сама выбирает банковские tools. Код ниже остаётся совместимостью
@@ -200,6 +212,13 @@ class BankAgent:
             ai_text = understood.normalized_request
 
             pi = nlu.parse_payment(ai_text)  # 3
+            # В legacy-режиме сохраняем старый LLM-workflow для полной
+            # команды «Подготовь платёж Альфе на ...», но bare-команда без
+            # реквизитов всё равно должна открыть безопасный slot-flow.
+            if pi is None:
+                bare_payment = nlu.parse_payment(ai_text, include_prepare_only=True)
+                if bare_payment and bare_payment.amount is None and bare_payment.recipient is None:
+                    pi = bare_payment
             if pi:
                 return self._start_payment(req, st, pi, ctx, steps, add, history, text)
 

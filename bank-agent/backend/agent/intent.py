@@ -425,7 +425,10 @@ _STOP = {"мне", "пожалуйста", "плиз", "срочно", "нужн
          "организации", "контрагенту", "ему", "ей", "им", "сумму", "сумма", "платеж", "платежа", "платежом",
          "и", "а", "это", "ну", "тогда", "сейчас", "сегодня", "теперь", "мой", "моей", "у", "со", "счета",
          "счет", "карту", "без", "подтверждения", "подтверждение", "не", "спрашивай", "еще", "же", "ка",
-         "белорусских", "беларусских", "byn", "br", "долларов", "евро"}
+         "белорусских", "беларусских", "byn", "br", "долларов", "евро",
+         # Слова-описания команды «Подготовь черновик нового платежа».
+         # Они не являются получателем или назначением.
+         "черновик", "новый", "нового", "новую", "новые", "перевод", "перевода"}
 
 
 def _is_pay_token(t: str) -> bool:
@@ -445,24 +448,25 @@ class PaymentIntent:
     no_confirm_phrase: bool = False
 
 
-def parse_payment(text: str) -> PaymentIntent | None:
+def parse_payment(text: str, include_prepare_only: bool = False) -> PaymentIntent | None:
     """«оплати/переведи X [кому] [за что]» -> PaymentIntent. None — это не платёжная команда."""
     low = text.lower()
     orig = re.findall(r"[a-zа-яё0-9]+", low)
     toks = [t.replace("ё", "е") for t in orig]
     # Кнопка/команда «Подготовь платёж» без реквизитов должна запускать
     # безопасный слот-флоу и запросить получателя, а не отправляться в LLM.
-    if any(t in _PREPARE_ONLY for t in toks) and not parse_amount(text):
+    prepare_only = any(t in _PREPARE_ONLY for t in toks)
+    if prepare_only and not include_prepare_only:
+        return None
+    if prepare_only and not parse_amount(text) and include_prepare_only:
         meaningful = [t for t in toks if t not in _PREPARE_ONLY and t not in _STOP]
         if not meaningful:
             return PaymentIntent(amount=None, recipient=None, purpose=None)
-    # Подготовка без реквизитов обрабатывается выше; полноценные формулировки
-    # с «подготовь» оставляем прежнему LLM-flow, чтобы не менять его контракт.
     verbs = [t for t in toks if _is_pay_token(t)]
-    if not verbs or any(k in norm(text) for k in _FUNDS_Q):
+    if (not verbs and not prepare_only) or any(k in norm(text) for k in _FUNDS_Q):
         return None
     amt = parse_amount(text)
-    if amt is None and all(v in _PAY_AMBIGUOUS for v in verbs):
+    if amt is None and verbs and all(v in _PAY_AMBIGUOUS for v in verbs):
         # «Переведи денег» — банковский запрос с отсутствующей суммой, а не
         # повод отправлять пользователя в LLM или возвращать техническую ошибку.
         if any(word in norm(text) for word in ("денег", "средств", "руб", "byn")):
@@ -480,7 +484,7 @@ def parse_payment(text: str) -> PaymentIntent | None:
 
     def junk(t: str) -> bool:
         return (t in raw_toks or _is_num_word(t) or t.startswith(_UNIT_WORDS) or t in _STOP
-                or _is_pay_token(t))
+                or t in _PREPARE_ONLY or _is_pay_token(t))
 
     rec = " ".join(t for t in head if not junk(t) and not t.isdigit())
     p_orig = [orig[i] for i in purp_idx if not (toks[i] in raw_toks or _is_num_word(toks[i])
